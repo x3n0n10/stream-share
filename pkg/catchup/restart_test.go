@@ -201,3 +201,64 @@ func TestRotationAfterRestart(t *testing.T) {
 	}
 	onlyFiles(t, dir)
 }
+
+// A writer bound to one run of the buffer (a pump outliving its stream)
+// cannot write into the resumed recording.
+func TestStaleWriterDropped(t *testing.T) {
+	b, err := NewDiskBuffer(t.TempDir(), "9", time.Now(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := b.Writer()
+	stopDrained(b)
+	if err := b.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	stale(make([]byte, 100))
+	b.Writer()(make([]byte, 10))
+	if !waitFor(time.Second, func() bool { return b.BytesBuffered() == 10 }) {
+		t.Fatalf("buffered %d bytes, want only the current run's 10", b.BytesBuffered())
+	}
+	stopDrained(b)
+	if b.BytesBuffered() != 10 {
+		t.Fatalf("buffered %d bytes after the drain, want 10", b.BytesBuffered())
+	}
+	_ = b.Delete()
+}
+
+// Two restarts with data evict the first file, which goes after the rotation
+// grace; NextFile walks the files in recording order.
+func TestRestartTwiceEvicts(t *testing.T) {
+	orig := rotationGracePeriod
+	rotationGracePeriod = 50 * time.Millisecond
+	t.Cleanup(func() { rotationGracePeriod = orig })
+
+	dir := t.TempDir()
+	b, err := NewDiskBuffer(dir, "9", time.Now(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			stopDrained(b)
+			time.Sleep(time.Millisecond) // distinct file names
+			if err := b.Restart(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files = append(files, b.FilePath())
+		writeAndWait(t, b, 100)
+	}
+	first, second, third := files[0], files[1], files[2]
+	if b.NextFile(first) != second || b.NextFile(second) != third {
+		t.Fatalf("NextFile(first)=%s NextFile(second)=%s, want %s, %s", b.NextFile(first), b.NextFile(second), second, third)
+	}
+	onlyFiles(t, dir, first, second, third)
+	if !waitFor(time.Second, func() bool { return !exists(first) }) {
+		t.Fatal("the evicted first file was not removed after the rotation grace")
+	}
+	stopDrained(b)
+	_ = b.Delete()
+	onlyFiles(t, dir)
+}

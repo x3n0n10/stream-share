@@ -31,6 +31,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -163,7 +164,7 @@ func (c *Config) xtreamStreamTimeshift(ctx *gin.Context) {
 	utils.DebugLog("Catchup: timeshift start raw=%q parsed=%s (unix=%d)", start, startTime.Format(time.RFC3339), startTime.Unix())
 
 	// The hold keeps a stopped stream's files past their grace while this
-	// read runs; it is released before the hand-off to live.
+	// read runs.
 	buf, release := c.catchupManager.Hold(idRaw)
 	defer release()
 	if buf == nil || !bufferCovers(buf, startTime) {
@@ -185,14 +186,30 @@ func (c *Config) xtreamStreamTimeshift(ctx *gin.Context) {
 	// provider slot until the read ends.
 	// Each write gets the catchup idle limit: a reader that stops taking data
 	// that long (a pause, a half-open socket) ends the read, as a pause.
+	// A read that reaches the end of a stopped recording restarts the
+	// channel, whose stream resumes the recording, and reads on: no hand-off
+	// to live, whose stall rule would cut a player that read ahead and idles.
+	var onStop func()
 	if c.sessionManager != nil {
 		w := newStallWriter(ctx.Writer, c.sessionManager.CatchupIdleLimit())
 		ctx.Writer = w
-		end := c.sessionManager.BeginCatchupRead(c.resolveRequestUsername(ctx), idRaw)
+		username := c.resolveRequestUsername(ctx)
+		end := c.sessionManager.BeginCatchupRead(username, idRaw)
 		defer func() {
 			_ = w.rc.SetWriteDeadline(time.Time{}) // a kept-alive connection serves on unbounded
 			end(w.stalled)
 		}()
+		onStop = func() {
+			liveURL, err := url.Parse(c.providerStreamURL("live", idRaw))
+			if err != nil {
+				return
+			}
+			streamID := path.Base(liveURL.Path)
+			title := c.titleAtStart(streamID, "live")
+			utils.InfoLog("Catchup: rewind of %s reached the end of its stopped recording; restarting the channel", c.streamLabel(idRaw))
+			end(false)
+			end = c.sessionManager.StartCatchupRead(username, streamID, title, liveURL)
+		}
 	}
 	// Reading the buffer of a channel learned to lack provider recordings keeps
 	// it learned, so its catchup does not bounce off the provider once a day.
@@ -205,29 +222,7 @@ func (c *Config) xtreamStreamTimeshift(ctx *gin.Context) {
 
 	offset := buf.OffsetForTime(startTime)
 	utils.DebugLog("Catchup: serving %s from local buffer at offset %d / %d bytes (start raw=%q parsed=%s)", c.streamLabel(idRaw), offset, buf.BytesBuffered(), start, startTime.Format(time.RFC3339))
-	c.serveFromCatchupBuffer(ctx, buf, startTime)
-	release()
-
-	// If the client disconnected or the handler aborted, we're done.
-	select {
-	case <-ctx.Request.Context().Done():
-		return
-	default:
-	}
-	if ctx.IsAborted() {
-		return
-	}
-
-	// Buffer exhausted — transition seamlessly to the live stream so TiviMate
-	// catches up and continues watching without reconnecting on its own. It
-	// joins the channel's shared stream, or needs a provider slot like any
-	// live start (a direct connection would fight the slot holder).
-	liveURL, err := url.Parse(c.providerStreamURL("live", idRaw))
-	if err != nil {
-		return
-	}
-	utils.DebugLog("Catchup: buffer exhausted for %s, transitioning to live upstream", c.streamLabel(idRaw))
-	c.multiplexedStream(ctx, liveURL)
+	c.serveFromCatchupBuffer(ctx, buf, startTime, onStop)
 }
 
 // proxyTimeshift streams the provider's own catchup recording, with the start
@@ -456,38 +451,29 @@ func (w *stallWriter) Write(p []byte) (int, error) {
 }
 
 // serveFromCatchupBuffer serves a timeshift request from the local disk buffer.
-// It resolves the correct file for startTime (which may be the previous file after a
-// rotation), serves that file to completion, then seamlessly continues from the current
-// file when necessary — so rewinds that span a rotation boundary play through without
-// interruption.
-func (c *Config) serveFromCatchupBuffer(ctx *gin.Context, buf *catchup.DiskBuffer, startTime time.Time) {
-	filePath, startOffset := buf.FileForTime(startTime)
-	currentPath := buf.FilePath()
-
-	if filePath != currentPath {
-		// Serving from the previous (fully-written) file: no buffer to tail.
-		c.streamFileSegment(ctx, filePath, startOffset, nil)
-		if ctx.Request.Context().Err() != nil || ctx.IsAborted() {
-			return
-		}
-		// Seamlessly continue from the beginning of the current file.
-		filePath = buf.FilePath() // re-read in case another rotation happened
-		startOffset = 0
+// It resolves the file for startTime (which may be the previous file after a
+// rotation or a resume), serves it to completion and carries on with the file
+// that follows it, so rewinds that span a file boundary play through without
+// interruption, then tails the current file. When the recording stops while
+// the reader is at its end, onStop (if set) runs once and the read goes on if
+// it resumed the recording.
+func (c *Config) serveFromCatchupBuffer(ctx *gin.Context, buf *catchup.DiskBuffer, startTime time.Time, onStop func()) {
+	if onStop == nil {
+		onStop = func() {}
 	}
-
-	// Tail the current file; when the buffer rotates, carry on in the new one.
-	for c.streamFileSegment(ctx, filePath, startOffset, buf) {
-		filePath, startOffset = buf.FilePath(), 0
+	onStop = sync.OnceFunc(onStop)
+	filePath, startOffset := buf.FileForTime(startTime)
+	for c.streamFileSegment(ctx, filePath, startOffset, buf, onStop) {
+		filePath, startOffset = buf.NextFile(filePath), 0
 	}
 }
 
 // streamFileSegment serves bytes from filePath starting at startOffset, flushing to the
-// client as they arrive. With buf nil the file is complete and it stops at EOF.
-// Otherwise it tails buf's current file, polling every 200 ms at EOF, until buf's
-// drain is done (all data written) and not resumed meanwhile. It also stops at EOF
-// once buf has moved on from filePath (a rotation or a resume), and reports true:
-// the caller continues in the new file.
-func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffset int64, buf *catchup.DiskBuffer) (rotated bool) {
+// client as they arrive. While filePath is buf's current file it tails it, polling
+// every 200 ms at EOF, until buf's drain is done (all data written) and not resumed
+// meanwhile, by onStop or otherwise. At EOF of a file buf has moved on from (prev, a
+// rotation or a resume) it reports true: the caller continues in the next file.
+func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffset int64, buf *catchup.DiskBuffer, onStop func()) (rotated bool) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		utils.ErrorLog("Catchup: failed to open buffer file %s: %v", filePath, err)
@@ -522,9 +508,6 @@ func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffse
 			}
 		}
 		if rerr == io.EOF {
-			if buf == nil {
-				return
-			}
 			if buf.FilePath() != filePath {
 				// The buffer moved on to a new file, so this one is complete:
 				// send what was written since the last read, then switch.
@@ -543,10 +526,13 @@ func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffse
 				// All writes are on disk. Flush any bytes written between our last
 				// read and drain completion, then exit unless the buffer resumed.
 				flushRest(ctx, f, readBuf)
-				if buf.DrainDone() != drainDone {
-					continue // resumed: the next EOF follows it
+				if buf.DrainDone() == drainDone {
+					onStop()
+					if buf.DrainDone() == drainDone {
+						return // stopped for good
+					}
 				}
-				return
+				continue // resumed: the next EOF follows it
 			case <-clientGone:
 				return
 			case <-pollTimer.C:
@@ -698,11 +684,7 @@ func (c *Config) multiplexedStream(ctx *gin.Context, targetURL *url.URL) {
 	// warms the VOD cache so later locked log lookups resolve without network I/O.
 	streamTitle := targetURL.Query().Get("title")
 	if streamTitle == "" {
-		if name, ok := c.resolveTitleAtStart(streamIDRaw, streamType); ok && strings.TrimSpace(name) != "" {
-			streamTitle = name
-		} else {
-			streamTitle = streamID
-		}
+		streamTitle = c.titleAtStart(streamID, streamType)
 	}
 
 	utils.DebugLog("Multiplexed stream request: user=%s, id=%s, type=%s, title=%s, upstream=%s",
@@ -728,6 +710,15 @@ func (c *Config) multiplexedStream(ctx *gin.Context, targetURL *url.URL) {
 	// Clean up after streaming is done
 	utils.DebugLog("Stream ended for user %s (%s)", username, label)
 	c.sessionManager.RemoveClient(streamID, username, clientKey)
+}
+
+// titleAtStart is streamID's (with or without an extension) resolved name,
+// or streamID itself when it has none.
+func (c *Config) titleAtStart(streamID, streamType string) string {
+	if name, ok := c.resolveTitleAtStart(strings.TrimSuffix(streamID, path.Ext(streamID)), streamType); ok && strings.TrimSpace(name) != "" {
+		return name
+	}
+	return streamID
 }
 
 // serveCachedVOD serves a VOD from disk when it is cached locally, to avoid an

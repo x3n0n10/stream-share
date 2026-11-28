@@ -311,7 +311,7 @@ func TestCatchupReaderFollowsRotation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&Config{}).serveFromCatchupBuffer(ctx, buf, start)
+		(&Config{}).serveFromCatchupBuffer(ctx, buf, start, nil)
 	}()
 	time.Sleep(500 * time.Millisecond) // the reader is now tailing the first file
 
@@ -415,7 +415,7 @@ func TestCatchupReaderFollowsResume(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&Config{}).serveFromCatchupBuffer(ctx, buf, start)
+		(&Config{}).serveFromCatchupBuffer(ctx, buf, start, nil)
 	}()
 	<-w.writing // the reader is inside the stopped buffer's file
 

@@ -174,7 +174,7 @@ func TestStoppedBufferKeptWhileRead(t *testing.T) {
 	end := sm.BeginCatchupRead("alice", "42")
 	_, release := sm.catchupManager.Hold("42") // what the timeshift handler does
 
-	sm.stopStreamLocking("42.ts")
+	sm.stopStreamLocking(buffer)
 	time.Sleep(150 * time.Millisecond) // 3x the grace
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("catchup file gone while read: %v", err)

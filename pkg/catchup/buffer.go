@@ -254,10 +254,24 @@ func (b *DiskBuffer) promote(newPath string, newTime time.Time) {
 // The caller must pass a slice that will not be mutated after this call returns
 // (the drain goroutine reads it asynchronously). The pump already allocates a
 // fresh chunk per read, so no copy is needed here.
-func (b *DiskBuffer) Write(p []byte) {
+func (b *DiskBuffer) Write(p []byte) { b.send(nil, p) }
+
+// Writer returns a Write bound to the buffer's current run: once the buffer
+// is stopped (and perhaps restarted) its writes are dropped, so a pump
+// outliving its stream never writes into the next stream's recording.
+func (b *DiskBuffer) Writer() func(p []byte) {
+	b.sendMu.Lock()
+	run := b.writeCh
+	b.sendMu.Unlock()
+	return func(p []byte) { b.send(run, p) }
+}
+
+// send enqueues p unless the buffer is stopped or, with run set, restarted
+// since run.
+func (b *DiskBuffer) send(run chan []byte, p []byte) {
 	b.sendMu.Lock()
 	defer b.sendMu.Unlock()
-	if atomic.LoadInt32(&b.stopped) != 0 {
+	if atomic.LoadInt32(&b.stopped) != 0 || (run != nil && run != b.writeCh) {
 		return
 	}
 	select {
@@ -309,6 +323,17 @@ func (b *DiskBuffer) StartTime() time.Time {
 	b.indexMu.RLock()
 	defer b.indexMu.RUnlock()
 	return b.current.startTime
+}
+
+// NextFile is the file that follows path in the recording: the current file
+// after prev, and prev after a file already evicted from it.
+func (b *DiskBuffer) NextFile(path string) string {
+	b.indexMu.RLock()
+	defer b.indexMu.RUnlock()
+	if path == b.prev.filePath || b.prev.filePath == "" {
+		return b.current.filePath
+	}
+	return b.prev.filePath
 }
 
 // OldestTime is when the oldest recording still in the buffer began.

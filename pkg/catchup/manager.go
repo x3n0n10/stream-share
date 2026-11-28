@@ -87,8 +87,10 @@ func (m *Manager) maxBytes() int64 {
 	return int64(m.duration) * 3600 * 1_250_000
 }
 
-// StartBuffer creates a new DiskBuffer for streamID, replacing any existing one.
-// Returns nil if not enabled or on error.
+// StartBuffer starts recording streamID: it resumes the channel's stopped
+// buffer (see DiskBuffer.Restart), keeping its earlier minutes, or else
+// creates a new DiskBuffer, replacing any existing one. Returns nil if not
+// enabled or on error.
 func (m *Manager) StartBuffer(streamID string) *DiskBuffer {
 	if !m.enabled {
 		return nil

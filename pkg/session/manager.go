@@ -771,7 +771,8 @@ func (sm *SessionManager) startStream(username, streamID, streamType, streamTitl
 
 	// Create a new stream buffer with the requesting connection as the first
 	// client, or the reader registered before the pump weighs its audience.
-	// A reader-only stream shows no slate: nobody would see it.
+	// A reader-only stream shows no slate: nobody would see it. slateOK is
+	// fixed here, so a live viewer joining it later gets no slate either.
 	streamBuffer := &StreamBuffer{
 		streamID:    streamID,
 		upstreamURL: upstreamURL.String(),

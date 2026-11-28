@@ -527,7 +527,9 @@ func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffse
 				// read and drain completion, then exit unless the buffer resumed.
 				flushRest(ctx, f, readBuf)
 				if buf.DrainDone() == drainDone {
-					onStop()
+					if ctx.Request.Context().Err() == nil { // a client that left takes no slot
+						onStop()
+					}
 					if buf.DrainDone() == drainDone {
 						return // stopped for good
 					}

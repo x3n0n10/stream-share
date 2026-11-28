@@ -131,13 +131,14 @@ func TestRotateFailureKeepsRecording(t *testing.T) {
 }
 
 // startedFile starts a buffer for id on m and waits for its file to exist.
-func startedFile(t *testing.T, m *Manager, id string) string {
+func startedFile(t *testing.T, m *Manager, id string) (string, *DiskBuffer) {
 	t.Helper()
-	file := m.StartBuffer(id).FilePath()
+	buf := m.StartBuffer(id)
+	file := buf.FilePath()
 	if !waitFor(time.Second, func() bool { _, err := os.Stat(file); return err == nil }) {
 		t.Fatalf("buffer file %s never appeared", file)
 	}
-	return file
+	return file, buf
 }
 
 func waitFor(d time.Duration, ok func() bool) bool {
@@ -157,7 +158,7 @@ func TestHoldKeepsStoppedBuffer(t *testing.T) {
 	for _, holdFirst := range []bool{false, true} {
 		m := New(true, t.TempDir(), 1)
 		m.SetGracePeriod(50 * time.Millisecond)
-		file := startedFile(t, m, "7")
+		file, _ := startedFile(t, m, "7")
 		var release func()
 		if holdFirst {
 			_, release = m.Hold("7.ts")
@@ -190,15 +191,22 @@ func TestHoldKeepsStoppedBuffer(t *testing.T) {
 	}
 }
 
-// StartBuffer replacing a held, stopped buffer keeps the old files for the
-// reader and never deletes the new buffer's; Cleanup removes both.
+// StartBuffer replacing a held, stopped buffer (one it cannot resume: its
+// drain has not finished) keeps the old files for the reader and never
+// deletes the new buffer's; Cleanup removes both.
 func TestStartBufferReplacesHeldBuffer(t *testing.T) {
 	m := New(true, t.TempDir(), 1)
 	m.SetGracePeriod(50 * time.Millisecond)
-	oldFile := startedFile(t, m, "7")
-	_, release := m.Hold("7")
+	oldFile, _ := startedFile(t, m, "7")
+	old, release := m.Hold("7")
 	m.StopBuffer("7")
-	newFile := startedFile(t, m, "7")
+	<-old.DrainDone()
+	old.sendMu.Lock() // pretend its drain is still flushing
+	old.indexMu.Lock()
+	old.drainDone = make(chan struct{})
+	old.indexMu.Unlock()
+	old.sendMu.Unlock()
+	newFile, _ := startedFile(t, m, "7")
 	if !exists(oldFile) {
 		t.Fatal("replacement deleted the held buffer's file")
 	}
@@ -224,7 +232,7 @@ func TestStartBufferReplacesHeldBuffer(t *testing.T) {
 func TestGraceRacingHold(t *testing.T) {
 	m := New(true, t.TempDir(), 1)
 	m.SetGracePeriod(10 * time.Millisecond)
-	file := startedFile(t, m, "7")
+	file, _ := startedFile(t, m, "7")
 	m.StopBuffer("7")
 	m.mu.Lock()
 	time.Sleep(50 * time.Millisecond) // the timer fires and blocks on m.mu

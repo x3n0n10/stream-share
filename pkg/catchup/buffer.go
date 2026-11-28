@@ -19,6 +19,7 @@
 package catchup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,8 +34,10 @@ import (
 const (
 	indexSampleInterval = 1 << 20 // sample every 1 MB
 	writeChanCap        = 2048    // ~256 MB slack at 128 KB chunks before drops
-	rotationGracePeriod = 60 * time.Second
 )
+
+// rotationGracePeriod is how long an evicted file stays for readers (a var for tests).
+var rotationGracePeriod = 60 * time.Second
 
 type indexEntry struct {
 	wallTime   time.Time
@@ -61,6 +64,8 @@ type DiskBuffer struct {
 	streamID string
 	maxBytes int64 // 0 = unlimited
 
+	// writeCh and drainDone are replaced by Restart: writeCh under sendMu,
+	// drainDone under sendMu and indexMu.
 	writeCh   chan []byte   // pump goroutine sends slices here
 	drainDone chan struct{} // closed by drainLoop when all writes are flushed to disk
 	stopped   int32         // accessed via atomic
@@ -88,15 +93,58 @@ func NewDiskBuffer(dir, streamID string, start time.Time, maxBytes int64) (*Disk
 		writeCh:   make(chan []byte, writeChanCap),
 		drainDone: make(chan struct{}),
 	}
-	go b.drainLoop()
+	go b.drainLoop(b.writeCh, b.drainDone)
 	return b, nil
 }
 
+// Restart resumes writing on a stopped buffer whose drain loop has finished:
+// the current file becomes prev (as a rotation does) and a new current file
+// is opened, unless the current file is empty, which is reused. On failure
+// the buffer stays stopped.
+func (b *DiskBuffer) Restart() error {
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+	if atomic.LoadInt32(&b.stopped) == 0 {
+		return errors.New("catchup: restart of a running buffer")
+	}
+	select {
+	case <-b.drainDone:
+	default:
+		return errors.New("catchup: restart before the buffer finished writing")
+	}
+
+	now := time.Now()
+	b.indexMu.Lock()
+	cur := b.current
+	if cur.total == 0 {
+		b.current = segment{filePath: cur.filePath, startTime: now}
+	}
+	b.indexMu.Unlock()
+	if cur.total > 0 {
+		newPath := newFilePath(filepath.Dir(cur.filePath), b.streamID, now)
+		f, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return fmt.Errorf("catchup: open %s: %w", newPath, err)
+		}
+		_ = f.Close() // drainLoop opens it again
+		b.promote(newPath, now)
+	}
+
+	b.writeCh = make(chan []byte, writeChanCap)
+	b.indexMu.Lock()
+	b.drainDone = make(chan struct{})
+	b.indexMu.Unlock()
+	b.rotateFailing = false
+	atomic.StoreInt32(&b.stopped, 0)
+	go b.drainLoop(b.writeCh, b.drainDone)
+	return nil
+}
+
 // drainLoop runs in its own goroutine and is the ONLY writer to the file.
-func (b *DiskBuffer) drainLoop() {
+func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}) {
 	// Every exit, failed open and rotation included, tells readers waiting on
 	// DrainDone that no more data is coming.
-	defer close(b.drainDone)
+	defer close(drainDone)
 	b.indexMu.RLock()
 	path := b.current.filePath
 	b.indexMu.RUnlock()
@@ -104,7 +152,7 @@ func (b *DiskBuffer) drainLoop() {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		utils.ErrorLog("Catchup: failed to open buffer file %s: %v", path, err)
-		for range b.writeCh {
+		for range writeCh {
 		}
 		return
 	}
@@ -112,7 +160,7 @@ func (b *DiskBuffer) drainLoop() {
 	var written int64
 	var sinceLastSample int64
 
-	for chunk := range b.writeCh {
+	for chunk := range writeCh {
 		n, werr := f.Write(chunk)
 		if werr != nil {
 			utils.WarnLog("Catchup: write error for stream %s: %v (continuing)", b.streamID, werr)
@@ -137,7 +185,7 @@ func (b *DiskBuffer) drainLoop() {
 					// file grow without bound.
 					utils.ErrorLog("Catchup: stopped recording stream %s: buffer file cannot rotate", b.streamID)
 					_ = f.Close()
-					for range b.writeCh {
+					for range writeCh {
 					}
 					return
 				}
@@ -176,7 +224,15 @@ func (b *DiskBuffer) rotate(oldFile *os.File) *os.File {
 	}
 	b.rotateFailing = false
 	_ = oldFile.Close()
+	b.promote(newPath, newTime)
+	utils.DebugLog("Catchup: rotated buffer for stream %s → %s", b.streamID, newPath)
+	return f
+}
 
+// promote makes current prev and newPath (already created) current, and
+// removes the file evicted from prev after rotationGracePeriod. The caller
+// must not hold indexMu.
+func (b *DiskBuffer) promote(newPath string, newTime time.Time) {
 	b.indexMu.Lock()
 	evictPath := b.prev.filePath // evict the file that was already in prev
 	b.prev = b.current           // promote current to prev
@@ -184,15 +240,14 @@ func (b *DiskBuffer) rotate(oldFile *os.File) *os.File {
 	b.indexMu.Unlock()
 
 	if evictPath != "" {
+		grace := rotationGracePeriod
 		go func() {
-			time.Sleep(rotationGracePeriod)
+			time.Sleep(grace)
 			if err := os.Remove(evictPath); err != nil && !os.IsNotExist(err) {
 				utils.WarnLog("Catchup: failed to remove evicted buffer file %s: %v", evictPath, err)
 			}
 		}()
 	}
-	utils.DebugLog("Catchup: rotated buffer for stream %s → %s", b.streamID, newPath)
-	return f
 }
 
 // Write enqueues p for async disk write. Never blocks; drops if channel full.
@@ -234,8 +289,15 @@ func (b *DiskBuffer) Delete() error {
 // Stopped reports whether Stop was called.
 func (b *DiskBuffer) Stopped() bool { return atomic.LoadInt32(&b.stopped) != 0 }
 
-func (b *DiskBuffer) DrainDone() <-chan struct{} { return b.drainDone }
-func (b *DiskBuffer) StreamID() string           { return b.streamID }
+// DrainDone is closed once the drain loop has flushed every write; Restart
+// replaces it, so a reader re-reads it after it closes.
+func (b *DiskBuffer) DrainDone() <-chan struct{} {
+	b.indexMu.RLock()
+	defer b.indexMu.RUnlock()
+	return b.drainDone
+}
+
+func (b *DiskBuffer) StreamID() string { return b.streamID }
 
 func (b *DiskBuffer) FilePath() string {
 	b.indexMu.RLock()

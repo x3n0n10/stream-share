@@ -465,11 +465,8 @@ func (c *Config) serveFromCatchupBuffer(ctx *gin.Context, buf *catchup.DiskBuffe
 	currentPath := buf.FilePath()
 
 	if filePath != currentPath {
-		// Serving from the previous (fully-written) file. A closed drainDone signals
-		// "no more data to wait for" — the prev file is complete.
-		closedCh := make(chan struct{})
-		close(closedCh)
-		c.streamFileSegment(ctx, filePath, startOffset, closedCh, nil)
+		// Serving from the previous (fully-written) file: no buffer to tail.
+		c.streamFileSegment(ctx, filePath, startOffset, nil)
 		if ctx.Request.Context().Err() != nil || ctx.IsAborted() {
 			return
 		}
@@ -479,17 +476,18 @@ func (c *Config) serveFromCatchupBuffer(ctx *gin.Context, buf *catchup.DiskBuffe
 	}
 
 	// Tail the current file; when the buffer rotates, carry on in the new one.
-	for c.streamFileSegment(ctx, filePath, startOffset, buf.DrainDone(), buf.FilePath) {
+	for c.streamFileSegment(ctx, filePath, startOffset, buf) {
 		filePath, startOffset = buf.FilePath(), 0
 	}
 }
 
 // streamFileSegment serves bytes from filePath starting at startOffset, flushing to the
-// client as they arrive. It blocks until drainDone closes (all data written), polling
-// every 200 ms when EOF is hit before that point. With current set, it also stops at
-// EOF once the buffer has rotated away from filePath, and reports true: the caller
-// continues in the new file.
-func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffset int64, drainDone <-chan struct{}, current func() string) (rotated bool) {
+// client as they arrive. With buf nil the file is complete and it stops at EOF.
+// Otherwise it tails buf's current file, polling every 200 ms at EOF, until buf's
+// drain is done (all data written) and not resumed meanwhile. It also stops at EOF
+// once buf has moved on from filePath (a rotation or a resume), and reports true:
+// the caller continues in the new file.
+func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffset int64, buf *catchup.DiskBuffer) (rotated bool) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		utils.ErrorLog("Catchup: failed to open buffer file %s: %v", filePath, err)
@@ -524,11 +522,15 @@ func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffse
 			}
 		}
 		if rerr == io.EOF {
-			if current != nil && current() != filePath {
+			if buf == nil {
+				return
+			}
+			if buf.FilePath() != filePath {
 				// The buffer moved on to a new file, so this one is complete:
 				// send what was written since the last read, then switch.
 				return flushRest(ctx, f, readBuf)
 			}
+			drainDone := buf.DrainDone()
 			if !pollTimer.Stop() {
 				select {
 				case <-pollTimer.C:
@@ -539,8 +541,11 @@ func (c *Config) streamFileSegment(ctx *gin.Context, filePath string, startOffse
 			select {
 			case <-drainDone:
 				// All writes are on disk. Flush any bytes written between our last
-				// read and drain completion, then exit.
+				// read and drain completion, then exit unless the buffer resumed.
 				flushRest(ctx, f, readBuf)
+				if buf.DrainDone() != drainDone {
+					continue // resumed: the next EOF follows it
+				}
 				return
 			case <-clientGone:
 				return

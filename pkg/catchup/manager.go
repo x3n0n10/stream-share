@@ -103,6 +103,16 @@ func (m *Manager) StartBuffer(streamID string) *DiskBuffer {
 		delete(m.graceCancels, streamID)
 	}
 
+	// Resume a stopped buffer of the channel, keeping its earlier minutes.
+	if existing, ok := m.buffers[streamID]; ok && existing.Stopped() {
+		err := existing.Restart()
+		if err == nil {
+			utils.InfoLog("Catchup: resumed recording of %s", streamID)
+			return existing
+		}
+		utils.DebugLog("Catchup: cannot resume buffer of stream %s (%v); starting a fresh one", streamID, err)
+	}
+
 	// Remove and clean up any existing buffer; a held one goes on its last release.
 	if existing, ok := m.buffers[streamID]; ok {
 		existing.Stop()

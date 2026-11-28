@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,12 +336,15 @@ type blockingWriter struct {
 	writing chan struct{}
 	release chan struct{}
 	once    sync.Once
+	written atomic.Int64
 }
 
 func (w *blockingWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.writing) })
 	<-w.release
-	return w.ResponseRecorder.Write(p)
+	n, err := w.ResponseRecorder.Write(p)
+	w.written.Add(int64(n))
+	return n, err
 }
 
 // A live stream stops with nobody reading its catchup buffer; a timeshift
@@ -382,5 +386,61 @@ func TestTimeshiftReadDuringGraceKeepsBuffer(t *testing.T) {
 	<-done
 	if statErr != nil {
 		t.Fatalf("catchup file deleted under a running read: %v", statErr)
+	}
+}
+
+// A reader tailing a stopped buffer keeps receiving once StartBuffer resumes
+// that buffer, instead of ending at the old file's end.
+func TestCatchupReaderFollowsResume(t *testing.T) {
+	cm := catchup.New(true, t.TempDir(), 1)
+	t.Cleanup(cm.Cleanup)
+	start := time.Now()
+	buf := cm.StartBuffer("5")
+	waitBuffered := func(b *catchup.DiskBuffer, n int64) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); b.BytesBuffered() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("buffer stuck at %d bytes, want %d", b.BytesBuffered(), n)
+			}
+		}
+	}
+	buf.Write(bytes.Repeat([]byte{'a'}, 4096))
+	waitBuffered(buf, 4096)
+	cm.StopBuffer("5")
+	<-buf.DrainDone()
+
+	w := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), writing: make(chan struct{}), release: make(chan struct{})}
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&Config{}).serveFromCatchupBuffer(ctx, buf, start)
+	}()
+	<-w.writing // the reader is inside the stopped buffer's file
+
+	resumed := cm.StartBuffer("5")
+	resumed.Write(bytes.Repeat([]byte{'b'}, 4096))
+	waitBuffered(resumed, 4096)
+	close(w.release)
+	waitSent := func(n int64) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); w.written.Load() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("reader sent %d bytes, want %d (did not follow the resume)", w.written.Load(), n)
+			}
+		}
+	}
+	waitSent(8192) // the reader caught up and tails the resumed file
+	resumed.Write(bytes.Repeat([]byte{'c'}, 4096))
+	waitSent(12288)
+	cm.StopBuffer("5")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not finish after the buffer stopped")
+	}
+	if got, want := w.Body.String(), strings.Repeat("a", 4096)+strings.Repeat("b", 4096)+strings.Repeat("c", 4096); got != want {
+		t.Fatalf("reader got %d bytes, want %d (did not follow the resume)", len(got), len(want))
 	}
 }

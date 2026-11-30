@@ -93,7 +93,7 @@ func NewDiskBuffer(dir, streamID string, start time.Time, maxBytes int64) (*Disk
 		writeCh:   make(chan []byte, writeChanCap),
 		drainDone: make(chan struct{}),
 	}
-	go b.drainLoop(b.writeCh, b.drainDone)
+	go b.drainLoop(b.writeCh, b.drainDone, nil)
 	return b, nil
 }
 
@@ -136,12 +136,13 @@ func (b *DiskBuffer) Restart() error {
 	b.indexMu.Unlock()
 	b.rotateFailing = false
 	atomic.StoreInt32(&b.stopped, 0)
-	go b.drainLoop(b.writeCh, b.drainDone)
+	go b.drainLoop(b.writeCh, b.drainDone, newTSMarker())
 	return nil
 }
 
 // drainLoop runs in its own goroutine and is the ONLY writer to the file.
-func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}) {
+// After a Restart, marker flags the clock jump at the start of the resumed data.
+func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}, marker *tsMarker) {
 	// Every exit, failed open and rotation included, tells readers waiting on
 	// DrainDone that no more data is coming.
 	defer close(drainDone)
@@ -161,7 +162,10 @@ func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}) {
 	var sinceLastSample int64
 
 	for chunk := range writeCh {
-		n, werr := f.Write(chunk)
+		n, werr := f.Write(marker.mark(chunk))
+		if marker != nil && marker.done() {
+			marker = nil // the steady state costs nothing
+		}
 		if werr != nil {
 			utils.WarnLog("Catchup: write error for stream %s: %v (continuing)", b.streamID, werr)
 			continue

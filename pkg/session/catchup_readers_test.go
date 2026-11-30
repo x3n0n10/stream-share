@@ -32,17 +32,25 @@ import (
 func catchupTestManager(t *testing.T, srv *httptest.Server, capacity int, grace time.Duration) *SessionManager {
 	t.Helper()
 	t.Cleanup(srv.Close)
+	dir := t.TempDir() // removed after the streams below stop (cleanups run last first)
 	sm := newTestManager()
 	t.Cleanup(sm.Stop)
 	t.Cleanup(func() { // before srv.Close, which waits for paused upstreams
 		sm.streamLock.Lock()
-		defer sm.streamLock.Unlock()
-		for id := range sm.streamBuffers {
+		var disks []*catchup.DiskBuffer
+		for id, b := range sm.streamBuffers {
 			sm.stopStream(id)
+			if b.diskBuffer != nil {
+				disks = append(disks, b.diskBuffer)
+			}
+		}
+		sm.streamLock.Unlock()
+		for _, d := range disks { // its writer must not create files while TempDir is removed
+			<-d.DrainDone()
 		}
 	})
 	sm.SetProviderSlots(provider.New(func() int { return capacity }))
-	sm.SetCatchupManager(catchup.New(true, t.TempDir(), 1))
+	sm.SetCatchupManager(catchup.New(true, dir, 1))
 	sm.SetPauseGrace(grace)
 	return sm
 }

@@ -172,14 +172,16 @@ func TestStoppedBufferKeptWhileRead(t *testing.T) {
 	}
 	file := buffer.diskBuffer.FilePath()
 	end := sm.BeginCatchupRead("alice", "42")
+	_, release := sm.catchupManager.Hold("42") // what the timeshift handler does
 
-	sm.stopStreamLocking("42.ts")
+	sm.stopStreamLocking(buffer)
 	time.Sleep(150 * time.Millisecond) // 3x the grace
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("catchup file gone while read: %v", err)
 	}
 
 	end(false)
+	release()
 	if !waitUntil(2*time.Second, func() bool { _, err := os.Stat(file); return os.IsNotExist(err) }) {
 		t.Fatal("catchup file should be deleted a grace after the last reader left")
 	}

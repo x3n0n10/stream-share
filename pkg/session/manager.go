@@ -189,8 +189,10 @@ type StreamBuffer struct {
 	stopChan chan struct{}
 	stopOnce sync.Once
 
-	// Optional disk buffer for local catchup (nil when catchup is disabled)
+	// Optional disk buffer for local catchup (nil when catchup is disabled),
+	// and its writer bound to this stream's run of it (see DiskBuffer.Writer).
 	diskBuffer *catchup.DiskBuffer
+	diskWrite  func([]byte)
 
 	// probeTaps are one-shot listeners that sample bytes already flowing through
 	// this buffer's upstream pump (e.g. for technical stream-info probing),
@@ -638,31 +640,7 @@ func (sm *SessionManager) GetUserSession(username string) *types.UserSession {
 func (sm *SessionManager) RequestStream(username, streamID, streamType, streamTitle string,
 	upstreamURL *url.URL) (*StreamBuffer, string, error) {
 
-	// Get user session, creating if necessary
-	var userSession *types.UserSession
-	sm.userLock.Lock()
-	if session, exists := sm.userSessions[username]; exists {
-		userSession = session
-	} else {
-		userSession = &types.UserSession{
-			Username:   username,
-			StartTime:  time.Now(),
-			LastActive: time.Now(),
-		}
-		sm.userSessions[username] = userSession
-	}
-
-	// Update user session with stream info
-	prevStreamID := userSession.StreamID
-	userSession.StreamID = streamID
-	userSession.StreamType = streamType
-	userSession.LastActive = time.Now()
-	sm.userLock.Unlock()
-
-	takeover := false
-	if prevStreamID != "" && prevStreamID != streamID {
-		takeover = sm.leavePrevious(username, prevStreamID)
-	}
+	userSession, takeover := sm.enterStream(username, streamID, streamType)
 
 	// Check if this stream is already active
 	sm.streamLock.Lock()
@@ -715,6 +693,69 @@ func (sm *SessionManager) RequestStream(username, streamID, streamType, streamTi
 		return existingBuffer, client.key, nil
 	}
 
+	streamBuffer := sm.startStream(username, streamID, streamType, streamTitle, upstreamURL, takeover, client)
+
+	// Record this viewer's history row (opened now, closed when they leave).
+	sm.recordLiveHistory(username, streamID, streamType, streamTitle, userSession.IPAddress, userSession.UserAgent)
+	return streamBuffer, client.key, nil
+}
+
+// StartCatchupRead is BeginCatchupRead for a catchup read that reached the
+// end of channel streamID's stopped recording: it starts the channel's live
+// stream as RequestStream does (the switch rule, a provider slot or an
+// IN_USE refusal, the catchup buffer, which resumes that recording), with
+// username as its catchup reader instead of a client, or joins the running
+// stream as one. Starting and registering the reader happen under one lock,
+// so no "last viewer gone" check can stop the stream in between. A refused
+// or failed start stops the stream, and with it the recording again.
+func (sm *SessionManager) StartCatchupRead(username, streamID, streamTitle string, upstreamURL *url.URL) (end func(stalled bool)) {
+	_, takeover := sm.enterStream(username, streamID, "live")
+	sm.streamLock.Lock()
+	defer sm.streamLock.Unlock()
+	if buffer, exists := sm.streamBuffers[streamID]; exists && buffer.active {
+		return sm.addReader(buffer, username)
+	}
+	buffer := sm.startStream(username, streamID, "live", streamTitle, upstreamURL, takeover, nil)
+	return sm.readerEnd(buffer, username)
+}
+
+// enterStream records username starting streamID and applies the switch rule
+// to their previous stream (see RequestStream). It returns their session and
+// whether the start is a takeover (see leavePrevious).
+func (sm *SessionManager) enterStream(username, streamID, streamType string) (*types.UserSession, bool) {
+	// Get user session, creating if necessary
+	var userSession *types.UserSession
+	sm.userLock.Lock()
+	if session, exists := sm.userSessions[username]; exists {
+		userSession = session
+	} else {
+		userSession = &types.UserSession{
+			Username:   username,
+			StartTime:  time.Now(),
+			LastActive: time.Now(),
+		}
+		sm.userSessions[username] = userSession
+	}
+
+	// Update user session with stream info
+	prevStreamID := userSession.StreamID
+	userSession.StreamID = streamID
+	userSession.StreamType = streamType
+	userSession.LastActive = time.Now()
+	sm.userLock.Unlock()
+
+	takeover := false
+	if prevStreamID != "" && prevStreamID != streamID {
+		takeover = sm.leavePrevious(username, prevStreamID)
+	}
+	return userSession, takeover
+}
+
+// startStream creates streamID's stream and starts its upstream pump: with
+// client as its first client, or, when client is nil, with username as its
+// catchup reader. The caller holds streamLock.
+func (sm *SessionManager) startStream(username, streamID, streamType, streamTitle string,
+	upstreamURL *url.URL, takeover bool, client *streamClient) *StreamBuffer {
 	// Create a new stream session
 	streamSession := &types.StreamSession{
 		StreamID:      streamID,
@@ -726,22 +767,30 @@ func (sm *SessionManager) RequestStream(username, streamID, streamType, streamTi
 		Viewers:       make(map[string]time.Time),
 		Active:        true,
 	}
-	streamSession.AddViewer(username)
 	sm.streamSessions[streamID] = streamSession
 
-	// Create a new stream buffer with the requesting connection as the first client
+	// Create a new stream buffer with the requesting connection as the first
+	// client, or the reader registered before the pump weighs its audience.
+	// A reader-only stream shows no slate: nobody would see it. slateOK is
+	// fixed here, so a live viewer joining it later gets no slate either.
 	streamBuffer := &StreamBuffer{
 		streamID:    streamID,
 		upstreamURL: upstreamURL.String(),
 		active:      true,
-		clients:     map[string]*streamClient{client.key: client},
+		clients:     map[string]*streamClient{},
 		stopChan:    make(chan struct{}),
 		ready:       make(chan struct{}),
-		slateOK:     slateEligible(streamType) && !IsFailoverIdentity(username),
+		slateOK:     client != nil && slateEligible(streamType) && !IsFailoverIdentity(username),
 		failover: sm.failoverTargets != nil && streamType == "live" &&
 			isHousehold(username),
 		takeover: takeover,
 		readers:  map[string]int{},
+	}
+	if client != nil {
+		streamSession.AddViewer(username)
+		streamBuffer.clients[client.key] = client
+	} else {
+		streamBuffer.readers[username] = 1
 	}
 
 	// Start a local disk buffer for live streams when catchup is enabled, unless
@@ -749,7 +798,9 @@ func (sm *SessionManager) RequestStream(username, streamID, streamType, streamTi
 	if sm.catchupManager != nil && sm.catchupManager.IsEnabled() && streamType == "live" {
 		id := bareID(path.Base(upstreamURL.Path))
 		if !sm.catchupManager.HasUpstreamCatchup(id) {
-			streamBuffer.diskBuffer = sm.catchupManager.StartBuffer(id)
+			if streamBuffer.diskBuffer = sm.catchupManager.StartBuffer(id); streamBuffer.diskBuffer != nil {
+				streamBuffer.diskWrite = streamBuffer.diskBuffer.Writer()
+			}
 		}
 	}
 
@@ -758,11 +809,8 @@ func (sm *SessionManager) RequestStream(username, streamID, streamType, streamTi
 	// Start the single upstream pump that fans out to all clients
 	go sm.streamToClients(streamBuffer, upstreamURL)
 
-	// Record this viewer's history row (opened now, closed when they leave).
-	sm.recordLiveHistory(username, streamID, streamType, streamTitle, userSession.IPAddress, userSession.UserAgent)
-
 	utils.InfoLog("Started new %s for user %s", sm.streamLabel(streamID), username)
-	return streamBuffer, client.key, nil
+	return streamBuffer
 }
 
 // leavePrevious applies the switch rule (see RequestStream) to username's
@@ -1044,7 +1092,7 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 		lease, slotErr = sm.acquirePolite(ctx, buffer)
 		if slotErr != nil {
 			buffer.markReady(slotErr)
-			sm.stopStreamLocking(buffer.streamID)
+			sm.stopStreamLocking(buffer)
 			return
 		}
 		buffer.ownSlot.Store(true)
@@ -1073,7 +1121,7 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 		utils.ErrorLog("Upstream failed for %s: %s", sm.streamLabel(buffer.streamID), uerr.Error())
 
 		if !slating {
-			sm.stopStreamLocking(buffer.streamID)
+			sm.stopStreamLocking(buffer)
 			return
 		}
 		// Show the viewer what went wrong and keep retrying the provider. This
@@ -1084,7 +1132,7 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			buffer.noteOwnErr(nil) // failover streams were noted by failoverAttempt
 		}
 		if resp == nil {
-			sm.stopStreamLocking(buffer.streamID)
+			sm.stopStreamLocking(buffer)
 			return
 		}
 	}
@@ -1123,8 +1171,8 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			sm.fanOut(buffer, chunk)
 
 			// Async disk write for local catchup (non-blocking, never stalls the pump)
-			if buffer.diskBuffer != nil {
-				buffer.diskBuffer.Write(chunk)
+			if buffer.diskWrite != nil {
+				buffer.diskWrite(chunk)
 			}
 
 			// Feed any attached probe taps (e.g. technical-info sampling). Almost
@@ -1168,7 +1216,7 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			if resp = sm.reconnect(ctx, buffer, redial); resp != nil {
 				continue
 			}
-			sm.stopStreamLocking(buffer.streamID)
+			sm.stopStreamLocking(buffer)
 			return
 		}
 	}
@@ -1210,7 +1258,7 @@ func (sm *SessionManager) watchPreemption(ctx context.Context, buffer *StreamBuf
 		select {
 		case <-lease.Preempted():
 			utils.WarnLog("Provider slot: %s gives its connection to another watched stream", sm.streamLabel(buffer.streamID))
-			sm.stopStreamLocking(buffer.streamID)
+			sm.stopStreamLocking(buffer)
 		case <-ctx.Done():
 		case <-done:
 		}
@@ -1405,12 +1453,16 @@ func (sm *SessionManager) lastViewerGone(buffer *StreamBuffer, username string) 
 	}
 }
 
-// stopStreamLocking acquires streamLock and stops the stream. Used by the
-// upstream pump goroutine, which does not otherwise hold the lock.
-func (sm *SessionManager) stopStreamLocking(streamID string) {
+// stopStreamLocking acquires streamLock and stops buffer's stream, unless a
+// newer stream of the channel replaced it (a stopped stream's pump winding
+// down must not stop its successor). Used by the upstream pump goroutine,
+// which does not otherwise hold the lock.
+func (sm *SessionManager) stopStreamLocking(buffer *StreamBuffer) {
 	sm.streamLock.Lock()
 	defer sm.streamLock.Unlock()
-	sm.stopStream(streamID)
+	if sm.streamBuffers[buffer.streamID] == buffer {
+		sm.stopStream(buffer.streamID)
+	}
 }
 
 // schedulePendingStop delays stopping streamID by sm.pauseGrace instead of
@@ -1497,13 +1549,25 @@ func (sm *SessionManager) BeginCatchupRead(username, id string) (end func(stalle
 	if buffer == nil {
 		return func(bool) {}
 	}
+	return sm.addReader(buffer, username)
+}
+
+// addReader registers username as a catchup reader of the active buffer,
+// cancelling a pending pause-grace stop, and returns its end. The caller
+// holds streamLock.
+func (sm *SessionManager) addReader(buffer *StreamBuffer, username string) (end func(stalled bool)) {
 	if sm.cancelPendingStop(buffer.streamID) {
 		utils.DebugLog("%s resumed via catchup before pause grace expired; continuing uninterrupted", sm.streamLabel(buffer.streamID))
 	}
 	buffer.readersMu.Lock()
 	buffer.readers[username]++
 	buffer.readersMu.Unlock()
+	return sm.readerEnd(buffer, username)
+}
 
+// readerEnd returns the idempotent end of username's catchup read of buffer
+// (see BeginCatchupRead).
+func (sm *SessionManager) readerEnd(buffer *StreamBuffer, username string) (end func(stalled bool)) {
 	var once sync.Once
 	return func(stalled bool) {
 		once.Do(func() {
@@ -1519,15 +1583,7 @@ func (sm *SessionManager) BeginCatchupRead(username, id string) (end func(stalle
 				buffer.readers[username] = n - 1
 			}
 			buffer.readersMu.Unlock()
-			if !buffer.active {
-				// The last reader of a stopped stream starts its files' grace,
-				// unless a newer stream of the channel replaced them.
-				if !buffer.hasReaders() && sm.catchupManager.GetBuffer(buffer.diskBuffer.StreamID()) == buffer.diskBuffer {
-					sm.catchupManager.StopBuffer(buffer.diskBuffer.StreamID())
-				}
-				return
-			}
-			if sm.streamBuffers[buffer.streamID] == buffer {
+			if buffer.active && sm.streamBuffers[buffer.streamID] == buffer {
 				sm.lastViewerGone(buffer, username)
 			}
 		})
@@ -1569,14 +1625,10 @@ func (sm *SessionManager) stopStream(streamID string) {
 
 	// Stop disk buffer with grace period so in-flight timeshift readers can finish.
 	// TiviMate closes the live connection BEFORE opening timeshift, so we must keep
-	// the file alive briefly. While catchup readers remain, only writing stops:
-	// the last reader's end starts the grace (see BeginCatchupRead).
+	// the file alive briefly. Catchup reads hold the files past the grace
+	// (catchup.Manager.Hold).
 	if buffer.diskBuffer != nil && sm.catchupManager != nil {
-		if buffer.hasReaders() {
-			buffer.diskBuffer.Stop()
-		} else {
-			sm.catchupManager.StopBuffer(buffer.diskBuffer.StreamID())
-		}
+		sm.catchupManager.StopBuffer(buffer.diskBuffer.StreamID())
 	}
 
 	// Update the stream session

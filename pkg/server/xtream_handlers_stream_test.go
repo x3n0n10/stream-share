@@ -20,13 +20,16 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,7 +311,7 @@ func TestCatchupReaderFollowsRotation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&Config{}).serveFromCatchupBuffer(ctx, buf, start)
+		(&Config{}).serveFromCatchupBuffer(ctx, buf, start, nil)
 	}()
 	time.Sleep(500 * time.Millisecond) // the reader is now tailing the first file
 
@@ -323,5 +326,121 @@ func TestCatchupReaderFollowsRotation(t *testing.T) {
 	}
 	if got, want := w.Body.Len(), limit+limit/4; got != want {
 		t.Fatalf("reader got %d bytes, want %d (data after the rotation lost)", got, want)
+	}
+}
+
+// blockingWriter holds every write until release closes, like a player
+// taking data slowly.
+type blockingWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release chan struct{}
+	once    sync.Once
+	written atomic.Int64
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.writing) })
+	<-w.release
+	n, err := w.ResponseRecorder.Write(p)
+	w.written.Add(int64(n))
+	return n, err
+}
+
+// A live stream stops with nobody reading its catchup buffer; a timeshift
+// read that starts within the grace keeps the files past the grace while it
+// runs (the player's next request must still find them).
+func TestTimeshiftReadDuringGraceKeepsBuffer(t *testing.T) {
+	cm := catchup.New(true, t.TempDir(), 1)
+	cm.SetGracePeriod(50 * time.Millisecond)
+	start := time.Now()
+	buf := cm.StartBuffer("5")
+	buf.Write(bytes.Repeat([]byte{'a'}, 4096))
+	for deadline := time.Now().Add(3 * time.Second); buf.BytesBuffered() < 4096; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("buffer never got the data")
+		}
+	}
+	file := buf.FilePath()
+	cm.StopBuffer("5") // the stream stopped, no reader
+
+	w := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), writing: make(chan struct{}), release: make(chan struct{})}
+	ctx, _ := gin.CreateTestContext(w)
+	reqCtx, cancel := context.WithCancel(context.Background())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(reqCtx)
+	ctx.Params = gin.Params{{Key: "duration", Value: "60"}, {Key: "start", Value: strconv.FormatInt(start.Unix(), 10)}, {Key: "id", Value: "5.ts"}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&Config{catchupManager: cm}).xtreamStreamTimeshift(ctx)
+	}()
+	select {
+	case <-w.writing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the read never started")
+	}
+	time.Sleep(150 * time.Millisecond) // 3x the grace, the read still running
+	_, statErr := os.Stat(file)
+	cancel()
+	close(w.release)
+	<-done
+	if statErr != nil {
+		t.Fatalf("catchup file deleted under a running read: %v", statErr)
+	}
+}
+
+// A reader tailing a stopped buffer keeps receiving once StartBuffer resumes
+// that buffer, instead of ending at the old file's end.
+func TestCatchupReaderFollowsResume(t *testing.T) {
+	cm := catchup.New(true, t.TempDir(), 1)
+	t.Cleanup(cm.Cleanup)
+	start := time.Now()
+	buf := cm.StartBuffer("5")
+	waitBuffered := func(b *catchup.DiskBuffer, n int64) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); b.BytesBuffered() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("buffer stuck at %d bytes, want %d", b.BytesBuffered(), n)
+			}
+		}
+	}
+	buf.Write(bytes.Repeat([]byte{'a'}, 4096))
+	waitBuffered(buf, 4096)
+	cm.StopBuffer("5")
+	<-buf.DrainDone()
+
+	w := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), writing: make(chan struct{}), release: make(chan struct{})}
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&Config{}).serveFromCatchupBuffer(ctx, buf, start, nil)
+	}()
+	<-w.writing // the reader is inside the stopped buffer's file
+
+	resumed := cm.StartBuffer("5")
+	resumed.Write(bytes.Repeat([]byte{'b'}, 4096))
+	waitBuffered(resumed, 4096)
+	close(w.release)
+	waitSent := func(n int64) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); w.written.Load() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("reader sent %d bytes, want %d (did not follow the resume)", w.written.Load(), n)
+			}
+		}
+	}
+	waitSent(8192) // the reader caught up and tails the resumed file
+	resumed.Write(bytes.Repeat([]byte{'c'}, 4096))
+	waitSent(12288)
+	cm.StopBuffer("5")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not finish after the buffer stopped")
+	}
+	if got, want := w.Body.String(), strings.Repeat("a", 4096)+strings.Repeat("b", 4096)+strings.Repeat("c", 4096); got != want {
+		t.Fatalf("reader got %d bytes, want %d (did not follow the resume)", len(got), len(want))
 	}
 }

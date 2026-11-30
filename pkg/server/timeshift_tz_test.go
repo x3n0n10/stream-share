@@ -432,10 +432,11 @@ func TestProviderArchiveMissLearned(t *testing.T) {
 	}
 }
 
-// When the catchup buffer runs out, the hand-off to live goes through the
-// session manager: with the provider's only connection watched elsewhere it
-// is refused instead of opening a second upstream connection.
-func TestTimeshiftHandOffToLiveNeedsSlot(t *testing.T) {
+// When a rewind reaches the end of a stopped recording, the channel's restart
+// goes through the session manager: with the provider's only connection
+// watched elsewhere it is refused and the response ends, instead of opening a
+// second upstream connection.
+func TestTimeshiftRestartNeedsSlot(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -462,6 +463,7 @@ func TestTimeshiftHandOffToLiveNeedsSlot(t *testing.T) {
 		c.XtreamBaseURL = up.URL
 		c.catchupManager = catchup.New(true, t.TempDir(), 3)
 		stopBuffer(t, c.catchupManager.StartBuffer("42")) // stopped: serving it ends at EOF
+		c.sessionManager.SetCatchupManager(c.catchupManager)
 		c.sessionManager.SetProviderSlots(provider.New(func() int { return 1 }))
 	})
 	// Another household viewer watches channel 43 on the only connection.
@@ -502,7 +504,7 @@ func TestTimeshiftHandOffToLiveNeedsSlot(t *testing.T) {
 	defer mu.Unlock()
 	for _, p := range asked {
 		if p == "/live/user/prov/42.ts" {
-			t.Fatalf("the hand-off opened a second provider connection: %v", asked)
+			t.Fatalf("the restart opened a second provider connection: %v", asked)
 		}
 	}
 }

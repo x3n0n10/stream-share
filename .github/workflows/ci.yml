@@ -45,6 +45,7 @@ jobs:
         run: go build -mod vendor
 
   docker-build:
+    needs: [lint, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

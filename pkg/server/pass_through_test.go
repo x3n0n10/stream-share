@@ -25,7 +25,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,11 +57,14 @@ func TestPassThroughEachRequestOwnUpstream(t *testing.T) {
 		{"same channel", "1.ts", "1.ts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var hits int64
-			next := make(chan struct{})
+			var mu sync.Mutex
+			var nexts []chan struct{} // one per upstream request, in arrival order
 			done := make(chan struct{})
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				atomic.AddInt64(&hits, 1)
+				next := make(chan struct{})
+				mu.Lock()
+				nexts = append(nexts, next)
+				mu.Unlock()
 				w.Header().Set("Content-Type", "video/mp2t")
 				for {
 					_, _ = w.Write([]byte("CHUNK"))
@@ -95,13 +98,15 @@ func TestPassThroughEachRequestOwnUpstream(t *testing.T) {
 			c2, _ := open(tc.second)
 			defer func() { _ = c2.Close() }()
 
-			// One more chunk to whichever handler takes it; the first stream must still flow.
-			next <- struct{}{}
-			next <- struct{}{}
-			readUntil(t, c1, "CHUNK")
-			if n := atomic.LoadInt64(&hits); n != 2 {
-				t.Fatalf("provider requests = %d, want 2", n)
+			mu.Lock()
+			got := append([]chan struct{}(nil), nexts...)
+			mu.Unlock()
+			if len(got) != 2 {
+				t.Fatalf("provider requests = %d, want 2", len(got))
 			}
+			// Stream 1 was fully open before stream 2, so it is nexts[0]; it must still flow.
+			got[0] <- struct{}{}
+			readUntil(t, c1, "CHUNK")
 		})
 	}
 }
@@ -165,7 +170,10 @@ func TestPassThroughRewritesManifest(t *testing.T) {
 		_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:4,\nhttp://" + host + "/hls/abc/seg1.ts\n"))
 	}))
 	defer up.Close()
-	u, _ := url.Parse(up.URL)
+	u, err := url.Parse(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	host = u.Host
 	front := passThroughFront(t, up.URL, true)
 

@@ -36,7 +36,7 @@ func (c *Config) routes(r *gin.RouterGroup) {
 	r = r.Group(c.CustomEndpoint)
 
 	// No c.authenticate here: players fetch these links with no way to attach
-	// credentials. The HMAC signature in the link is the gate (see assetProxy).
+	// credentials. The seal in the link is the gate (see assetProxy).
 	r.GET("/img", c.assetProxy)
 
 	// Xtream service endpoints
@@ -123,7 +123,7 @@ func (c *Config) trackProxy(ctx *gin.Context) {
 	}
 	track := &c.playlist.Tracks[i]
 	file := strings.TrimPrefix(ctx.Param("file"), "/")
-	trackConfig := &Config{ProxyConfig: c.ProxyConfig, track: track, imageKey: c.imageKey}
+	trackConfig := &Config{ProxyConfig: c.ProxyConfig, track: track, imageSeal: c.imageSeal}
 	if strings.HasSuffix(track.URI, ".m3u8") {
 		if file == "" || strings.Contains(file, "/") {
 			ctx.AbortWithStatus(http.StatusNotFound)

@@ -20,6 +20,8 @@ package server
 
 import (
 	"bufio"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,7 +46,7 @@ const (
 	imageSigningKeySize = 32
 )
 
-// loadImageSigningKey returns the HMAC key that signs /img links, creating
+// loadImageSigningKey returns the key that seals /img links (see newImageSealer), creating
 // and persisting it on first use so links already handed to players survive
 // a restart. Never returns nil: when the key cannot be stored it stays in
 // memory only.
@@ -83,15 +85,58 @@ func loadImageSigningKey(dir string) []byte {
 	return key
 }
 
-// imageSignature authenticates raw so /img only fetches URLs this server
-// handed out (the route is otherwise an open fetch-any-URL proxy).
-func (c *Config) imageSignature(raw string) string {
-	if len(c.imageKey) == 0 {
-		panic("image signing key not set") // never sign with a key anyone can compute
+// imageSealer holds what seals /img links, derived once from the persisted
+// key so links survive a restart. The AEAD is safe for concurrent use.
+type imageSealer struct {
+	aead     cipher.AEAD
+	nonceKey []byte
+}
+
+func newImageSealer(key []byte) *imageSealer {
+	k := sha256.Sum256(append([]byte("stream-share /img seal v1:"), key...))
+	block, err := aes.NewCipher(k[:])
+	if err != nil {
+		panic(err) // a 32-byte key cannot fail
 	}
-	m := hmac.New(sha256.New, c.imageKey)
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return &imageSealer{aead: aead, nonceKey: append([]byte("stream-share /img nonce v1:"), key...)}
+}
+
+// sealer returns the image sealer, refusing to run without one.
+func (c *Config) sealer() *imageSealer {
+	if c.imageSeal == nil {
+		panic("image seal key not set") // never seal with a key anyone can compute
+	}
+	return c.imageSeal
+}
+
+// sealImageURL encrypts and authenticates raw, so /img only fetches URLs this
+// server handed out (it is otherwise an open fetch-any-URL proxy) and no
+// provider host or credentials are readable in the link.
+func (c *Config) sealImageURL(raw string) string {
+	sl := c.sealer()
+	aead := sl.aead
+	// Synthetic nonce (HMAC of raw under its own label): the same URL always
+	// seals to the same link, so players' image caches keep working, and GCM
+	// nonce reuse only ever happens for an identical plaintext.
+	m := hmac.New(sha256.New, sl.nonceKey)
 	m.Write([]byte(raw))
-	return base64.RawURLEncoding.EncodeToString(m.Sum(nil)[:16])
+	nonce := m.Sum(nil)[:aead.NonceSize()]
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(raw), nil))
+}
+
+// openImageURL reverses sealImageURL; false for anything this server did not seal.
+func (c *Config) openImageURL(sealed string) (string, bool) {
+	b, err := base64.RawURLEncoding.DecodeString(sealed)
+	aead := c.sealer().aead
+	if err != nil || len(b) < aead.NonceSize() {
+		return "", false
+	}
+	raw, err := aead.Open(nil, b[:aead.NonceSize()], b[aead.NonceSize():], nil)
+	return string(raw), err == nil
 }
 
 // proxyImagePath returns the relative /img?url= path for raw, with no
@@ -105,7 +150,7 @@ func (c *Config) proxyImagePath(raw string) string {
 	if customEnd != "" {
 		customEnd = "/" + customEnd
 	}
-	return customEnd + "/img?url=" + url.QueryEscape(raw) + "&sig=" + c.imageSignature(raw)
+	return customEnd + "/img?url=" + c.sealImageURL(raw)
 }
 
 // proxyImageURL rewrites an absolute image/asset URL to point at this
@@ -178,10 +223,10 @@ func rewriteQuotedURI(line, key string, rewrite func(string) string) string {
 	return line[:start+1] + rewrite(value) + line[end:]
 }
 
-// assetProxy fetches an http(s) URL this server signed (see imageSignature)
+// assetProxy fetches an http(s) URL this server sealed (see sealImageURL)
 // and streams it back, so upstream image/manifest URLs never reach the client
 // directly. Players fetch these links with no way to attach credentials, so
-// the signature in the link is the only gate; anything unsigned is a 403.
+// the seal in the link is the only gate; anything unsealed is a 403.
 //
 // A response whose Content-Type or requested path indicates an HLS
 // manifest is buffered and run through rewriteM3U8 instead of streamed
@@ -189,11 +234,12 @@ func rewriteQuotedURI(line, key string, rewrite func(string) string) string {
 // same route — recursively, since a rewritten sub-playlist is fetched
 // through /img again and re-enters this same check.
 func (c *Config) assetProxy(ctx *gin.Context) {
-	if !hmac.Equal([]byte(ctx.Query("sig")), []byte(c.imageSignature(ctx.Query("url")))) {
+	raw, ok := c.openImageURL(ctx.Query("url"))
+	if !ok {
 		ctx.AbortWithStatus(http.StatusForbidden)
 		return
 	}
-	target, err := url.Parse(ctx.Query("url"))
+	target, err := url.Parse(raw)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
 		ctx.AbortWithStatus(http.StatusBadRequest)
 		return

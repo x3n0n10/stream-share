@@ -35,7 +35,7 @@ import (
 )
 
 // TestTrackManifestLinksFetchThroughImg guards the trackProxy path: the
-// per-request track Config must sign with the server's key, or /img (main
+// per-request track Config must seal with the server's key, or /img (main
 // Config) rejects every HLS child link of an M3U-mode track.
 func TestTrackManifestLinksFetchThroughImg(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +139,7 @@ func viewerRouteFixtureWith(t *testing.T, endpoint string, tweak func(*Config)) 
 			XtreamBaseURL: up.URL, XtreamUser: "user", XtreamPassword: "prov",
 		},
 		sessionManager: sm,
-		imageKey:       testImageKey,
+		imageSeal:      testImageKey,
 		playlist:       &m3u.Playlist{},
 	}
 	if tweak != nil {

@@ -76,8 +76,8 @@ type Config struct {
 	// startTime records process start, used to report uptime via the API
 	startTime time.Time
 
-	// imageKey signs /img links (see imageSignature)
-	imageKey []byte
+	// imageSeal seals /img links (see sealImageURL)
+	imageSeal *imageSealer
 
 	// ready flips to 1 once startup completes and the server is about to listen,
 	// so /healthz can report container readiness for `depends_on:
@@ -148,7 +148,7 @@ func NewServer(config *config.ProxyConfig) (*Config, error) {
 		discordBot:           nil,
 		startTime:            time.Now(),
 		catalogFilter:        catalogFilter,
-		imageKey:             loadImageSigningKey(utils.CacheRoot()),
+		imageSeal:            newImageSealer(loadImageSigningKey(utils.CacheRoot())),
 	}
 
 	serverConfig.setupHealthCheck()

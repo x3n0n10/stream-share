@@ -82,7 +82,7 @@ func (p *fakeCatalogProvider) count(action, cat string) int {
 
 func playerAPITestConfig(baseURL string) *Config {
 	gin.SetMode(gin.TestMode)
-	return &Config{ProxyConfig: &config.ProxyConfig{XtreamBaseURL: baseURL, XtreamUser: "prov", XtreamPassword: "secret"}, imageKey: testImageKey}
+	return &Config{ProxyConfig: &config.ProxyConfig{XtreamBaseURL: baseURL, XtreamUser: "prov", XtreamPassword: "secret"}, imageSeal: testImageKey}
 }
 
 func callPlayerAPI(t *testing.T, c *Config, rawQuery string) *httptest.ResponseRecorder {
@@ -387,7 +387,7 @@ func imageCatalogProvider(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// assertClientSafe fails unless every URL in the decoded body v is a signed
+// assertClientSafe fails unless every URL in the decoded body v is a sealed
 // /img link on base, and no direct_source is left. It returns how many URLs
 // it checked.
 func assertClientSafe(t *testing.T, c *Config, base string, v interface{}) int {
@@ -416,8 +416,8 @@ func assertClientSafe(t *testing.T, c *Config, base string, v interface{}) int {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if raw := u.Query().Get("url"); u.Query().Get("sig") != c.imageSignature(raw) {
-			t.Fatalf("bad signature on %q", val)
+		if _, ok := c.openImageURL(u.Query().Get("url")); !ok {
+			t.Fatalf("bad seal on %q", val)
 		}
 		n++
 	}

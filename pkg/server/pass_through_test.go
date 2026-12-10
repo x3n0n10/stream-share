@@ -39,13 +39,14 @@ import (
 func passThroughFront(t *testing.T, provider string, withSessions bool) *httptest.Server {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	c := &Config{ProxyConfig: &config.ProxyConfig{PassThrough: true, XtreamBaseURL: provider, XtreamUser: "prov", XtreamPassword: "secret"}, imageKey: testImageKey}
+	c := &Config{ProxyConfig: &config.ProxyConfig{PassThrough: true, XtreamBaseURL: provider, XtreamUser: "provuser", XtreamPassword: "provsecret"}, imageSeal: testImageKey}
 	if withSessions {
 		c.sessionManager = session.NewSessionManager(nil)
 		t.Cleanup(c.sessionManager.Stop)
 	}
 	r := gin.New()
 	r.GET("/live/:username/:password/:id", c.xtreamStreamLive)
+	r.GET("/img", c.assetProxy)
 	front := httptest.NewServer(r)
 	t.Cleanup(front.Close)
 	return front
@@ -166,8 +167,12 @@ func TestPassThroughFollowsRedirect(t *testing.T) {
 func TestPassThroughRewritesManifest(t *testing.T) {
 	var host string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			_, _ = w.Write([]byte("SEG:" + r.URL.Path))
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:4,\nhttp://" + host + "/hls/abc/seg1.ts\n"))
+		_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:4,\n1_0001.ts\n#EXTINF:4,\n/hls/abc/seg1.ts\n"))
 	}))
 	defer up.Close()
 	u, err := url.Parse(up.URL)
@@ -183,12 +188,63 @@ func TestPassThroughRewritesManifest(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	if strings.Contains(string(body), host) {
-		t.Fatalf("manifest leaks provider host: %q", body)
+	for _, secret := range []string{host, url.QueryEscape(host), "provuser", "provsecret"} {
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("manifest leaks %q: %q", secret, body)
+		}
 	}
-	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	if seg := lines[len(lines)-1]; !strings.HasPrefix(seg, front.URL+"/") {
-		t.Fatalf("segment line %q not on %s", seg, front.URL)
+	var segs []string
+	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+		if !strings.HasPrefix(line, "#") {
+			segs = append(segs, line)
+		}
+	}
+	if len(segs) != 2 {
+		t.Fatalf("segment lines = %q", segs)
+	}
+	for _, seg := range segs {
+		if !strings.HasPrefix(seg, front.URL+"/") {
+			t.Fatalf("segment line %q not on %s", seg, front.URL)
+		}
+	}
+	// round trip: the relative segment resolves against the credentialed stream URL
+	sr, err := http.Get(segs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sr.Body.Close() }()
+	got, _ := io.ReadAll(sr.Body)
+	if sr.StatusCode != http.StatusOK || string(got) != "SEG:/live/provuser/provsecret/1_0001.ts" {
+		t.Fatalf("segment fetch: %d %q", sr.StatusCode, got)
+	}
+}
+
+// Provider headers that name the provider or set state never reach the player.
+func TestPassThroughDropsProviderHeaders(t *testing.T) {
+	drop := []string{"Set-Cookie", "Content-Location", "Location", "Link", "Server"}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range drop {
+			w.Header().Set(h, "http://provider.example/x")
+		}
+		w.Header().Set("Content-Type", "video/mp2t")
+		_, _ = w.Write([]byte("TS"))
+	}))
+	defer up.Close()
+	front := passThroughFront(t, up.URL, true)
+
+	resp, err := http.Get(front.URL + "/live/u/p/1.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.Header.Get("Content-Type") != "video/mp2t" {
+		t.Fatalf("Content-Type = %q", resp.Header.Get("Content-Type"))
+	}
+	for _, h := range drop {
+		if v := resp.Header.Get(h); v != "" {
+			t.Errorf("%s reached the player: %q", h, v)
+		}
 	}
 }
 

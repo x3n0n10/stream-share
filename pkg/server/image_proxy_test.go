@@ -34,13 +34,13 @@ import (
 	"github.com/lucasduport/stream-share/pkg/config"
 )
 
-var testImageKey = []byte("0123456789abcdef0123456789abcdef")
+var testImageKey = newImageSealer([]byte("0123456789abcdef0123456789abcdef"))
 
 func testImageProxyConfig() *Config {
 	return &Config{ProxyConfig: &config.ProxyConfig{
 		HostConfig:     &config.HostConfiguration{Hostname: "proxy.example.com"},
 		AdvertisedPort: 8080,
-	}, playlist: &m3u.Playlist{}, imageKey: testImageKey}
+	}, playlist: &m3u.Playlist{}, imageSeal: testImageKey}
 }
 
 // providerHostConfig is an Xtream setup whose provider is prov:8080 with
@@ -563,7 +563,7 @@ func getImg(router *gin.Engine, target string) *httptest.ResponseRecorder {
 	return w
 }
 
-func TestAssetProxyRejectsUnsignedURL(t *testing.T) {
+func TestAssetProxyRejectsUnsealedURL(t *testing.T) {
 	up, hits := countingUpstream(t)
 	w := getImg(newImgRouter(testImageProxyConfig()), "/img?url="+url.QueryEscape(up.URL))
 	if w.Code != http.StatusForbidden || atomic.LoadInt32(hits) != 0 {
@@ -571,16 +571,18 @@ func TestAssetProxyRejectsUnsignedURL(t *testing.T) {
 	}
 }
 
-func TestAssetProxyRejectsSignatureOfAnotherURL(t *testing.T) {
+func TestAssetProxyRejectsTamperedSeal(t *testing.T) {
 	up, hits := countingUpstream(t)
 	c := testImageProxyConfig()
-	w := getImg(newImgRouter(c), "/img?url="+url.QueryEscape(up.URL)+"&sig="+c.imageSignature("http://a.example/x.png"))
+	sealed := []byte(c.sealImageURL(up.URL))
+	sealed[len(sealed)/2] ^= 'A' ^ 'B' // stays base64url, breaks the tag
+	w := getImg(newImgRouter(c), "/img?url="+string(sealed))
 	if w.Code != http.StatusForbidden || atomic.LoadInt32(hits) != 0 {
 		t.Fatalf("status = %d, upstream hits = %d; want 403 and 0", w.Code, *hits)
 	}
 }
 
-func TestAssetProxyServesSignedURL(t *testing.T) {
+func TestAssetProxyServesSealedURL(t *testing.T) {
 	up, _ := countingUpstream(t)
 	c := testImageProxyConfig()
 	w := getImg(newImgRouter(c), c.proxyImagePath(up.URL+"/logo.png?a=1&b=%20é"))
@@ -589,7 +591,7 @@ func TestAssetProxyServesSignedURL(t *testing.T) {
 	}
 }
 
-func TestProxyImagePathSignsWithCustomEndpoint(t *testing.T) {
+func TestProxyImagePathSealsWithCustomEndpoint(t *testing.T) {
 	up, _ := countingUpstream(t)
 	c := testImageProxyConfig()
 	c.CustomEndpoint = "providerA"
@@ -602,7 +604,7 @@ func TestProxyImagePathSignsWithCustomEndpoint(t *testing.T) {
 	}
 }
 
-func TestRewriteM3U8SignsChildURLs(t *testing.T) {
+func TestRewriteM3U8SealsChildURLs(t *testing.T) {
 	c := testImageProxyConfig()
 	base, _ := url.Parse("http://upstream.example.com/hls/index.m3u8")
 	out := string(c.rewriteM3U8(testRequestContext(), base, []byte("#EXTM3U\nseg1.ts\nsub/list.m3u8\n")))
@@ -613,8 +615,16 @@ func TestRewriteM3U8SignsChildURLs(t *testing.T) {
 		}
 		n++
 		u, err := url.Parse(line)
-		if err != nil || u.Query().Get("sig") != c.imageSignature(u.Query().Get("url")) {
-			t.Errorf("line %q has no valid signature", line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := c.openImageURL(u.Query().Get("url"))
+		if !ok {
+			t.Errorf("line %q has no valid seal", line)
+			continue
+		}
+		if strings.Contains(line, raw) {
+			t.Errorf("line %q leaks the plain URL %q", line, raw)
 		}
 	}
 	if n != 2 {

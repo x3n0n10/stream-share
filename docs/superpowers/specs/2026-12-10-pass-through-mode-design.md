@@ -33,21 +33,24 @@ connections, with one StreamShare instance chained behind another:
 
 ## Non-goals
 
-- Changing normal mode's stream handling (sharing, switch rule, failover,
-  catchup, slates): untouched.
+- Any change to normal mode beyond the login fields below: sharing, the
+  switch rule, failover, catchup and slates stay as they are.
 - Reporting more than 1 connection in normal mode, also with fallbacks
-  configured. Fallbacks add capacity across *users*, but one login is still
-  limited to one channel by the switch rule, so a player told "2" (multiview,
-  a chained instance) would have its first channel cut. Decided: normal mode
-  stays at 1.
+  configured (see Approaches, option 3).
 - Connection counting or queueing in pass-through mode: the provider
   enforces its own limit.
+- Showing pass-through streams in the dashboard's viewer list or watch
+  history (see below).
 
-## Anti-goals
+## Anti-goal
 
-- Leaking provider-identifying data to players: the provider's address,
-  ports, real username or password must never appear in the login answer.
-- Any behaviour change in normal mode beyond the login fields below.
+Leaking provider-identifying data to players: the provider's address,
+ports, real username or password must never appear in the login answer or
+in media responses. For media this holds already: `streamHTTPClient`
+(`pkg/server/proxy_handlers.go`) follows provider redirects server-side, so
+no `Location` header reaches the player, and HLS playlists are rewritten.
+Pass-through adds a test for both (a provider 302 and an absolute segment
+URL) rather than new code.
 
 ## Login answer (`user_info`), both modes
 
@@ -69,95 +72,119 @@ Decided by the owner, field by field:
 `server_info` stays exactly as today (StreamShare's own address, ports,
 `UTC`, its own clock).
 
-Values come from the cached account info the provider-info refresher keeps
-(`provider-info-refresh-minutes`, default 15). Builder's call (proposed):
-while that cache is empty (provider never answered yet), use today's
-stand-in values for the passed-on fields, so a login never fails because the
-provider is slow. Keep the wire format of today's answer: strings for
-numbers and timestamps (Unix seconds), as players expect Xtream panels to
-send them.
+Source: the parsed `AccountInfo` from `providerAccountCached()`
+(`pkg/server/handlers_provider.go`). It never contacts the provider, so a
+login never waits on it. Do not use `providerAccount(false)`, which fetches
+when the cache is stale. No second cache or fetcher.
+
+Wire format stays as today: strings for numbers, Unix seconds for dates.
+
+Builder's calls (proposed):
+- Cache empty (first fetch not done yet; the refresher waits ~10 s after
+  startup): use today's stand-in values for every passed-on field.
+- `ExpiresAt` nil means the provider reports no expiry: send `exp_date` as
+  `null`, as Xtream panels do for unlimited accounts.
+- `MaxConnections` 0 means "not reported": send `"1"`.
 
 ## Pass-through mode
 
 ### Switch
 
-New setting `PASS_THROUGH` / `--pass-through` (bool, default off).
+New setting `PASS_THROUGH` / `--pass-through` (bool, default off): one
+field in `pkg/config/config.go`, bound like the existing ones.
 
-### What it does
+### One override point at config load
 
-**Media requests** — live (`/live/...`, bare `/:user/:pass/:id`), movie,
-series, timeshift (path and `timeshift.php` forms) and the `/play/` token
-route — skip the session manager entirely: each client request opens its own
-provider request and the response is copied straight back, status and
-headers included. The existing raw path `Config.stream`
-(`pkg/server/proxy_handlers.go`) already does this and is the one to reuse.
-No sharing between clients on the same channel, no switch rule, no slot
-arbitration, no failover, no slates, no local catchup.
+When the switch is on, `cmd/root.go` overrides the config once, where it is
+built, and logs one line naming what it turned off:
+`CatchupEnabled`, `ErrorSlateEnabled`, `VODCacheEnabled`,
+`FailoverInstances` and `FailoverKey` (cleared, so the instance also rejects
+fallback requests from others), `StreamTechProbeEnabled`,
+`DiscordBotToken`, and `ProviderMaxConnections = -1` (the existing "no
+arbitration" value in `pkg/server/provider_slots.go`). Subsystems then see
+"disabled" and are never started; no runtime pass-through checks inside
+them.
 
-HLS: playlists must still be rewritten so segment URLs point at StreamShare
-instead of the provider (the existing HLS handlers do this); segment
-requests are then proxied raw. Builder to confirm the current HLS path holds
-no session-manager state that would need bypassing too.
+The provider-info refresher must stay on: the login answer needs it.
 
-**Features forced off at startup** (logged once, overriding their own
-settings): local catchup, error slates, VOD cache, failover to other
-instances (`failover-instances`; the instance also stops serving as a
-fallback for others), stream tech probe, Discord bot, provider slot
-arbitration (`provider-max-connections` treated as `-1`).
+### One switch point for media
+
+`xtreamStream` (`pkg/server/xtream_handlers_stream.go`) gets the only
+branch: with pass-through on it calls the existing raw proxy `Config.stream`
+(`pkg/server/proxy_handlers.go`) instead of the session manager. That covers
+live, the bare `/:user/:pass/:id` route and `/play/`. Timeshift and movie /
+series requests already fall through to raw proxying once catchup and the
+VOD cache are off. No per-handler checks.
+
+Result: each client request opens its own provider request, and the
+response is copied straight back with its status and headers. There is no
+sharing between clients on the same channel, no switch rule, no slots,
+failover, slates or local catchup.
+
+HLS: playlists keep being rewritten by the existing `m3u8ReverseProxy` /
+`rewriteM3U8` (`pkg/server/proxy_handlers.go`, `image_proxy.go`), so
+segment URLs point at StreamShare. Two points for the builder:
+- Confirm the HLS handlers (`xtreamHlsStream`, `xtreamHlsrStream`) hold no
+  session-manager state that the single switch point would miss.
+- `m3u8ReverseProxy` reads every response fully into memory before checking
+  for `#EXTM3U`, segments included. Each pass-through viewer has their own
+  connection, so this multiplies. Check the content type or the first bytes,
+  rewrite only playlists, and stream everything else through
+  `writeUpstreamResponse`.
 
 **Kept**: user accounts and login (basic auth / LDAP), channel, VOD and
 series lists, EPG, logos/asset proxy, catalogue filter, the internal API,
-the provider-info refresher (needed for the login answer).
+the provider-info refresher.
 
-Owner's decision: raw proxy, not "share but drop the switch rule" — it
-should stay true to the pass-through idea, even though a second viewer on
-the same channel uses a second provider connection.
+### Dashboard
 
-### Dashboard and history (builder's call, proposed)
-
-Pass-through streams do not go through the session manager, so they do not
-appear in `/api/internal/streams`, viewer lists or watch history. Proposed:
-accept that for the first version and show "pass-through" in
-`/api/internal/instance` (and the Suite), so an empty viewer list is not
-mistaken for a fault.
+Pass-through streams skip the session manager, so they do not appear in
+`/api/internal/streams`, viewer lists or watch history. The Suite already
+knows the instance is in pass-through from its own config and labels it,
+so an empty viewer list is not mistaken for a fault. No new API field.
 
 ## Suite
 
 New instance field in `server/src/schema/instance.js`:
 `passThrough` → env `PASS_THROUGH`, checkbox, label "Pass-through (plain
-proxy)", help text listing what it turns off and that players then see the
-provider's real connection limit. Group: next to failover.
+proxy)". Its help text lists what it turns off and says players then see
+the provider's real connection limit. Group: next to failover. The other
+fields stay as they are, so their values survive turning the switch off.
 
-Builder's call (proposed): when on, the Suite shows the overridden fields
-(catchup, slates, VOD cache, fallbacks, tech probe, Discord) as disabled
-with a note, rather than hiding them, so their values survive turning the
-switch off again. The Suite also refuses to list a pass-through instance as
-someone else's fallback.
+Builder's call (proposed): the fallback picker leaves out pass-through
+instances, as a hint only. The guarantee is server-side (cleared
+`FailoverKey`).
 
 Separate PR in the Suite repo, after the stream-share change ships in an
 image.
 
 ## Approaches considered
 
-1. **Separate raw path (chosen).** With the switch on, media handlers call
-   the existing raw proxy instead of the session manager; features are
-   forced off at startup. Small, easy to review, normal mode untouched.
+1. **Separate raw path (chosen by the owner).** With the switch on,
+   `xtreamStream` calls the existing raw proxy instead of the session
+   manager, and features are overridden once at config load. The owner
+   wanted a true raw proxy, not "share but drop the switch rule", even
+   though a second viewer on the same channel uses a second provider
+   connection. Small, easy to review, normal mode untouched.
 2. **Flags inside the session manager** ("no sharing", "no switch rule").
    Reuses code but adds branches to the most delicate part of StreamShare
    and risks normal-mode regressions. Rejected for that reason.
-3. **Report 1 + number of fallbacks in normal mode.** Rejected: one login is
-   still limited to one channel, so the number would be wrong for exactly
-   the clients that use it.
+3. **Report 1 + number of fallbacks in normal mode.** Rejected by the owner.
+   Fallbacks add capacity across *users*, but one login is still limited to
+   one channel by the switch rule. A player told "2" (multiview, a chained
+   instance) would have its first channel cut.
 
 ## Testing
 
 - Unit: login answer in both modes, with and without cached account info
-  (field values and string formats).
+  (field values, string formats, nil expiry, unreported limit).
 - Unit: with the switch on, a media request reaches the provider without the
-  session manager (two concurrent requests for different channels → two
-  provider requests, neither cut; two for the same channel → two provider
-  requests).
-- Live check on the dev suite: an instance in pass-through mode in front of
-  a two-connection account; a second instance chained behind it with
-  `PROVIDER_MAX_CONNECTIONS` unset should now pick up `max_connections: 2`
-  and hold two channels at once.
+  session manager. Two concurrent requests for different channels give two
+  provider requests, neither cut. Two for the same channel also give two
+  provider requests.
+- Unit: config override turns off every listed feature and clears the
+  failover key.
+- Live check on the dev suite: an upstream instance in pass-through mode in
+  front of a two-connection account; a second instance chained behind it
+  with `PROVIDER_MAX_CONNECTIONS` unset picks up `max_connections: 2` and
+  holds two channels at once.

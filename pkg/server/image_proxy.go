@@ -211,10 +211,17 @@ func (c *Config) assetProxy(ctx *gin.Context) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	c.writeProxied(ctx, resp, target, false)
+}
+
+// writeProxied writes an upstream response to the client: an HLS manifest
+// (by Content-Type or target path) is buffered and rewritten through
+// rewriteM3U8; anything else is streamed as is.
+func (c *Config) writeProxied(ctx *gin.Context, resp *http.Response, target *url.URL, isVOD bool) {
 	contentType := resp.Header.Get("Content-Type")
 	isManifest := strings.Contains(contentType, "mpegurl") || strings.HasSuffix(strings.ToLower(target.Path), ".m3u8")
 	if !isManifest {
-		writeUpstreamResponse(ctx, resp, false)
+		writeUpstreamResponse(ctx, resp, isVOD)
 		return
 	}
 

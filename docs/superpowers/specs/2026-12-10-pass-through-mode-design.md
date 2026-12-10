@@ -121,16 +121,13 @@ response is copied straight back with its status and headers. There is no
 sharing between clients on the same channel, no switch rule, no slots,
 failover, slates or local catchup.
 
-HLS: playlists keep being rewritten by the existing `m3u8ReverseProxy` /
-`rewriteM3U8` (`pkg/server/proxy_handlers.go`, `image_proxy.go`), so
-segment URLs point at StreamShare. Two points for the builder:
-- Confirm the HLS handlers (`xtreamHlsStream`, `xtreamHlsrStream`) hold no
-  session-manager state that the single switch point would miss.
-- `m3u8ReverseProxy` reads every response fully into memory before checking
-  for `#EXTM3U`, segments included. Each pass-through viewer has their own
-  connection, so this multiplies. Check the content type or the first bytes,
-  rewrite only playlists, and stream everything else through
-  `writeUpstreamResponse`.
+HLS: a live `.m3u8` comes through `xtreamStream` too. The pass-through
+branch treats the response the way `assetProxy` (`pkg/server/image_proxy.go`)
+already does: a manifest (content type `mpegurl` or a `.m3u8` path) is
+buffered and run through `rewriteM3U8`, so segment URLs point at
+StreamShare's signed `/img` route; anything else is streamed through
+`writeUpstreamResponse` without buffering. That tail is shared, not copied.
+(`m3u8ReverseProxy` serves only the M3U-provider mode and is out of scope.)
 
 **Kept**: user accounts and login (basic auth / LDAP), channel, VOD and
 series lists, EPG, logos/asset proxy, catalogue filter, the internal API,

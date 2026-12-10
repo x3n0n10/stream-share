@@ -232,22 +232,9 @@ func (c *Config) xtreamPlayerAPI(ctx *gin.Context, q url.Values) {
 		}
 		now := time.Now()
 		nowUnix := strconv.FormatInt(now.Unix(), 10)
-		expDate := strconv.FormatInt(now.Add(365*24*time.Hour).Unix(), 10)
 
 		loginResp := map[string]interface{}{
-			"user_info": map[string]interface{}{
-				"username":               c.User.String(),
-				"password":               c.Password.String(),
-				"message":                "",
-				"auth":                   "1",
-				"status":                 "Active",
-				"exp_date":               expDate,
-				"is_trial":               "0",
-				"active_cons":            "0",
-				"created_at":             nowUnix,
-				"max_connections":        "1",
-				"allowed_output_formats": []string{"m3u8", "ts"},
-			},
+			"user_info": c.loginUserInfo(now),
 			"server_info": map[string]interface{}{
 				"url":             fmt.Sprintf("%s://%s", protocol, host),
 				"port":            portStr,

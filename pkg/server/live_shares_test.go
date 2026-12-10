@@ -112,7 +112,7 @@ func shareTestServer(t *testing.T, capacity int, rules *filter.Config) *shareEnv
 	up := httptest.NewServer(p)
 	t.Cleanup(up.Close)
 
-	c := &Config{ProxyConfig: &config.ProxyConfig{XtreamBaseURL: up.URL, XtreamUser: "prov", XtreamPassword: "secret"}, imageKey: testImageKey}
+	c := &Config{ProxyConfig: &config.ProxyConfig{XtreamBaseURL: up.URL, XtreamUser: "prov", XtreamPassword: "secret"}, imageSeal: testImageKey}
 	c.PublicBaseURL = "https://tv.example"
 	if rules != nil {
 		set, err := filter.NewSet(*rules)
@@ -494,5 +494,22 @@ func TestShareInternalAPI(t *testing.T) {
 	code, out = do(http.MethodDelete, "/shares/"+token+"?username=lucas", "")
 	if code != http.StatusOK || out["data"].(map[string]interface{})["state"] != types.ShareRevoked {
 		t.Fatalf("revoke by creator: %d %v", code, out)
+	}
+}
+
+// In pass-through every share viewer gets its own provider connection.
+func TestShareLinkPassThroughOwnUpstream(t *testing.T) {
+	e := shareTestServer(t, 0, nil)
+	e.c.PassThrough = true
+	sh := e.share(t, "101", time.Now(), time.Now().Add(time.Hour))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for i := 0; i < 2; i++ {
+		if code, _, _ := watch(t, ctx, e.front.URL+"/share/"+sh.Token+"/live.ts"); code != http.StatusOK {
+			t.Fatalf("viewer %d: status %d", i+1, code)
+		}
+	}
+	if !eventually(3*time.Second, func() bool { return atomic.LoadInt32(&e.p.total) == 2 }) {
+		t.Fatalf("provider requests = %d, want 2", atomic.LoadInt32(&e.p.total))
 	}
 }

@@ -507,6 +507,10 @@ func (c *Config) handleShareStream(ctx *gin.Context) {
 	}
 	ctx.Set("username", identity)
 	utils.DebugLog("Share link %s: %s watching %s", tokenLabel(sh.Token), identity, c.streamLabel(sh.StreamID))
+	if c.PassThrough {
+		c.passThroughStream(ctx, targetURL)
+		return
+	}
 	c.multiplexedStream(ctx, targetURL)
 }
 

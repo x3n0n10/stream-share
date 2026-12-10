@@ -36,7 +36,7 @@ func isFetchableURL(s string) bool {
 }
 
 // clientSafeValue returns a copy of a JSON-decoded value in which every URL
-// string points at this server (base + signed /img link) and direct_source
+// string points at this server (base + sealed /img link) and direct_source
 // is dropped: a player using it would bypass the session manager, and any
 // other URL would expose the provider or a third party. Walking every
 // string, not a field list, covers fields nobody listed. The input is never

@@ -83,6 +83,10 @@ func (c *Config) xtreamApiGet(ctx *gin.Context) {
 // viewer the multiplexed path applies full back-pressure and behaves like a
 // direct proxy; additional viewers reuse the same upstream connection.
 func (c *Config) xtreamStream(ctx *gin.Context, oriURL *url.URL) {
+	if c.PassThrough {
+		c.passThroughStream(ctx, oriURL)
+		return
+	}
 	utils.DebugLog("-> Xtream streaming request: %s", c.redactRequestURI(ctx.Request.URL, ctx.FullPath()))
 	utils.DebugLog("-> Proxying to Xtream upstream: %s", utils.MaskURL(oriURL.String()))
 	c.multiplexedStream(ctx, oriURL)

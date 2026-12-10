@@ -167,6 +167,11 @@ type ProxyConfig struct {
 	// unknown; a positive value forces a limit; -1 disables arbitration.
 	ProviderMaxConnections int
 
+	// PassThrough turns stream-share into a raw proxy: every client connection
+	// gets its own provider connection and the shared-stream features are off
+	// (see ApplyPassThrough).
+	PassThrough bool
+
 	// StreamTechProbeEnabled turns on best-effort audio/video technical info
 	// (codec, resolution, bitrate, ...) for active live streams, exposed via the
 	// dashboard API. It samples bytes already flowing through the existing
@@ -209,4 +214,20 @@ type ProxyConfig struct {
 	// last probe is older than this — catching a probing loop that has silently
 	// stalled. Disabled (0) by default.
 	HealthCheckStaleMinutes int
+}
+
+// ApplyPassThrough switches off every feature that pass-through mode replaces.
+// It does nothing when PassThrough is false.
+func (c *ProxyConfig) ApplyPassThrough() {
+	if !c.PassThrough {
+		return
+	}
+	c.CatchupEnabled = false
+	c.ErrorSlateEnabled = false
+	c.VODCacheEnabled = false
+	c.FailoverInstances = ""
+	c.FailoverKey = ""
+	c.StreamTechProbeEnabled = false
+	c.DiscordBotToken = ""
+	c.ProviderMaxConnections = -1
 }

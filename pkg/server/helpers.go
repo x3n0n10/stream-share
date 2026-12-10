@@ -115,9 +115,16 @@ func setNoBufferingHeaders(ctx *gin.Context, contentType string) {
 	ctx.Header("X-Accel-Buffering", "no")
 }
 
-// mergeHttpHeader copies headers from src to dst without duplicating identical values.
+// providerOnlyHeaders name the provider or set its state; they never reach a player.
+var providerOnlyHeaders = []string{"Set-Cookie", "Content-Location", "Location", "Link", "Server"}
+
+// mergeHttpHeader copies upstream headers from src to the client's dst without
+// duplicating identical values, leaving out providerOnlyHeaders.
 func mergeHttpHeader(dst, src http.Header) {
 	for k, vv := range src {
+		if slices.Contains(providerOnlyHeaders, http.CanonicalHeaderKey(k)) {
+			continue
+		}
 		for _, v := range vv {
 			if slices.Contains(dst.Values(k), v) {
 				continue

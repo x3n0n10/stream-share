@@ -157,24 +157,21 @@ func (c *Config) searchXtreamMovies(query string) ([]types.VODResult, error) {
 		if filtered && !c.keepCatalogEntry(filter.Movie, m, names) {
 			return true
 		}
-		name := fmt.Sprintf("%v", m["name"]) // movie title
+		name := catalogString(m["name"]) // movie title
 		if name == "" {
 			return true
 		}
 		if !allTokensIn(tokens, name) {
 			return true
 		}
-		streamID := fmt.Sprintf("%v", m["stream_id"]) // numeric as string
+		streamID := catalogString(m["stream_id"]) // numeric as string
 		if strings.TrimSpace(streamID) == "" || streamID == "<nil>" {
 			return true
 		}
-		year := fmt.Sprintf("%v", firstNonEmpty(m["releaseDate"], m["release_date"]))
-		rating := fmt.Sprintf("%v", firstNonEmpty(m["rating"], m["vote_average"]))
-		duration := fmt.Sprintf("%v", m["duration"]) // may be empty; providers sometimes return null -> "<nil>"
-		if duration == "<nil>" {
-			duration = ""
-		}
-		category := fmt.Sprintf("%v", m["category_name"]) // best-effort; some providers only give category_id
+		year := catalogString(firstNonEmpty(m["releaseDate"], m["release_date"]))
+		rating := catalogString(firstNonEmpty(m["rating"], m["vote_average"]))
+		duration := catalogString(m["duration"])
+		category := catalogString(m["category_name"]) // best-effort; some providers only give category_id
 
 		out = append(out, types.VODResult{
 			ID:         streamID,
@@ -629,22 +626,22 @@ func (c *Config) searchXtreamSeries(query string) ([]types.VODResult, error) {
 		if filtered && !c.keepCatalogEntry(filter.Series, m, names) {
 			return true
 		}
-		seriesName := fmt.Sprintf("%v", m["name"])
+		seriesName := catalogString(m["name"])
 		if seriesName == "" {
 			return true
 		}
 		if !allTokensIn(qTokens, seriesName) {
 			return true
 		}
-		seriesID := fmt.Sprintf("%v", m["series_id"])
+		seriesID := catalogString(m["series_id"])
 		if seriesID == "" || seriesID == "<nil>" {
 			return true
 		}
 		matches = append(matches, seriesMatch{
 			name:  seriesName,
 			id:    seriesID,
-			genre: fmt.Sprintf("%v", m["genre"]),
-			year:  fmt.Sprintf("%v", firstNonEmpty(m["releaseDate"], m["release_date"])),
+			genre: catalogString(m["genre"]),
+			year:  catalogString(firstNonEmpty(m["releaseDate"], m["release_date"])),
 		})
 		return true
 	})
@@ -727,11 +724,11 @@ func (c *Config) searchXtreamSeries(query string) ([]types.VODResult, error) {
 				if !ok {
 					continue
 				}
-				title := fmt.Sprintf("%v", em["title"])
+				title := catalogString(em["title"])
 				if len(qTokens) > 0 && !allTokensIn(qTokens, title) && !allTokensIn(qTokens, seriesName) {
 					continue
 				}
-				streamID := fmt.Sprintf("%v", firstNonEmpty(em["id"], em["stream_id"]))
+				streamID := catalogString(firstNonEmpty(em["id"], em["stream_id"]))
 				if streamID == "" || streamID == "<nil>" {
 					continue
 				}
@@ -744,8 +741,8 @@ func (c *Config) searchXtreamSeries(query string) ([]types.VODResult, error) {
 				}
 				var duration, rating string
 				if infoSub, ok := em["info"].(map[string]interface{}); ok {
-					duration = fmt.Sprintf("%v", infoSub["duration"])
-					rating = fmt.Sprintf("%v", firstNonEmpty(infoSub["rating"], infoSub["vote_average"]))
+					duration = catalogString(infoSub["duration"])
+					rating = catalogString(firstNonEmpty(infoSub["rating"], infoSub["vote_average"]))
 				}
 
 				out = append(out, types.VODResult{

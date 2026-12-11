@@ -107,3 +107,21 @@ func TestRefreshVODM3UEscapesCredentials(t *testing.T) {
 		t.Errorf("provider received password %q", got)
 	}
 }
+
+func TestSearchXtreamMoviesNilFieldsAreEmpty(t *testing.T) {
+	invalidateCatalogCache()
+	c := &Config{ProxyConfig: &config.ProxyConfig{XtreamBaseURL: "http://example.com", XtreamUser: "u"}}
+	storeCachedCatalog(c.catalogKey("get_vod_streams"), []interface{}{
+		map[string]interface{}{"name": "Movie", "stream_id": "7", "rating": nil, "duration": nil, "category_name": nil, "releaseDate": nil},
+		map[string]interface{}{"name": "Movie Two", "stream_id": "8"},
+	})
+	res, err := c.searchXtreamMovies("movie")
+	if err != nil || len(res) != 2 {
+		t.Fatalf("res=%v err=%v", res, err)
+	}
+	for _, r := range res {
+		if r.Rating != "" || r.Duration != "" || r.Category != "" || r.Year != "" {
+			t.Errorf("nil leaked into %+v", r)
+		}
+	}
+}

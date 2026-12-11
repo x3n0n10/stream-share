@@ -160,12 +160,26 @@ type LiveShare struct {
 	Title     string `json:"title"`
 	CreatedBy string `json:"created_by"`
 	// Guest optionally names who the link is for, to tell links apart.
-	Guest     string     `json:"guest,omitempty"`
+	Guest string `json:"guest,omitempty"`
+	// Kind is ShareKindLive or ShareKindVOD; empty means live (old rows).
+	Kind string `json:"kind"`
+	// VodType (movie or series episode) and Ext (container extension with its
+	// dot, from the catalogue) are set for VOD links only.
+	VodType   string     `json:"vod_type,omitempty"`
+	Ext       string     `json:"ext,omitempty"`
 	StartsAt  time.Time  `json:"starts_at"`
 	EndsAt    time.Time  `json:"ends_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 }
+
+// Share link kinds and VOD types, see LiveShare.Kind.
+const (
+	ShareKindLive  = "live"
+	ShareKindVOD   = "vod"
+	ShareVodMovie  = "movie"
+	ShareVodSeries = "series"
+)
 
 // Share link states, see LiveShare.State.
 const (

@@ -63,3 +63,34 @@ func TestLiveSharesCreateListRevokeDelete(t *testing.T) {
 		t.Fatalf("delete = %d, %v", n, err)
 	}
 }
+
+func TestLiveSharesVodFieldsAndLegacyRow(t *testing.T) {
+	m := freshShareDB(t)
+	now := time.Now().Truncate(time.Second)
+	vod := &types.LiveShare{Token: "tok-vod", StreamID: "5", Title: "Movie", CreatedBy: "alice", Kind: types.ShareKindVOD,
+		VodType: types.ShareVodMovie, Ext: ".mkv", StartsAt: now, EndsAt: now.Add(time.Hour), CreatedAt: now}
+	if err := m.CreateLiveShare(vod); err != nil {
+		t.Fatal(err)
+	}
+	// A row written before the kind columns existed.
+	if _, err := m.db.Exec(`INSERT INTO live_shares (token, stream_id, created_by, starts_at, ends_at)
+        VALUES ('tok-legacy', '6', 'bob', $1, $2)`, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.ListLiveShares(now.Add(-time.Hour))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list = %+v, %v", got, err)
+	}
+	for _, s := range got {
+		switch s.Token {
+		case "tok-vod":
+			if s.Kind != "vod" || s.VodType != "movie" || s.Ext != ".mkv" {
+				t.Errorf("vod row = %+v", s)
+			}
+		case "tok-legacy":
+			if s.Kind != "live" || s.VodType != "" || s.Ext != "" {
+				t.Errorf("legacy row = %+v", s)
+			}
+		}
+	}
+}

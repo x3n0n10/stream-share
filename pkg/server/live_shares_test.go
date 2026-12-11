@@ -57,6 +57,11 @@ func (p *liveProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`[{"num":1,"stream_id":101,"name":"A| Channel One","category_id":"10","epg_channel_id":"one.a","stream_icon":"http://logo/one.png","is_adult":0},` +
 				`{"num":2,"stream_id":102,"name":"A| Channel Two","category_id":"10","epg_channel_id":"two.a","is_adult":0},` +
 				`{"num":3,"stream_id":103,"name":"B| Channel Three","category_id":"20","epg_channel_id":"three.b","is_adult":0}]`))
+		case "get_vod_categories":
+			_, _ = w.Write([]byte(`[{"category_id":"30","category_name":"Films","parent_id":0},{"category_id":"40","category_name":"Adult","parent_id":0}]`))
+		case "get_vod_streams":
+			_, _ = w.Write([]byte(`[{"stream_id":501,"name":"Movie One","category_id":"30","container_extension":"mkv","is_adult":0},` +
+				`{"stream_id":502,"name":"Movie Two","category_id":"40","container_extension":"mp4","is_adult":0}]`))
 		default:
 			_, _ = w.Write([]byte(`[]`))
 		}
@@ -255,7 +260,7 @@ func TestShareCreationValidation(t *testing.T) {
 			code       int
 		}{
 			{"end before start", "101", now.Add(time.Hour), now, http.StatusBadRequest},
-			{"too long", "101", now, now.Add(25 * time.Hour), http.StatusBadRequest},
+			{"too long", "101", now, now.Add(31 * 24 * time.Hour), http.StatusBadRequest},
 			{"already over", "101", now.Add(-3 * time.Hour), now.Add(-time.Hour), http.StatusBadRequest},
 			{"unknown channel", "999", now, now.Add(time.Hour), http.StatusNotFound},
 			{"filtered channel", "103", now, now.Add(time.Hour), http.StatusForbidden},
@@ -511,5 +516,92 @@ func TestShareLinkPassThroughOwnUpstream(t *testing.T) {
 	}
 	if !eventually(3*time.Second, func() bool { return atomic.LoadInt32(&e.p.total) == 2 }) {
 		t.Fatalf("provider requests = %d, want 2", atomic.LoadInt32(&e.p.total))
+	}
+}
+
+// A VOD share takes its title and extension from the catalogue, whatever the
+// client says; bad kinds, unknown ids and filtered titles are refused.
+func TestVodShareCreation(t *testing.T) {
+	rules := filter.Config{Movie: filter.Patterns{Group: `^Films$`}}
+	e := shareTestServer(t, 1, &rules)
+	now := time.Now()
+	sh, _, err := e.c.createVodShare("lucas", "Paul", "501.mkv", "movie", now, now.Add(time.Hour), now)
+	if err != nil || sh.Kind != "vod" || sh.VodType != "movie" || sh.Title != "Movie One" || sh.Ext != ".mkv" || sh.StreamID != "501" {
+		t.Fatalf("vod share: %+v %v", sh, err)
+	}
+	if got, ok := e.c.shares.get(sh.Token); !ok || got.Kind != "vod" {
+		t.Fatalf("stored: %+v", got)
+	}
+	cases := []struct {
+		name, id, typ string
+		code          int
+	}{
+		{"unknown id", "999", "movie", http.StatusNotFound},
+		{"bad vod_type", "501", "foo", http.StatusBadRequest},
+		{"missing vod_type", "501", "", http.StatusBadRequest},
+		{"filtered", "502", "movie", http.StatusForbidden},
+		{"bad id", "../1", "movie", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		if _, code, err := e.c.createVodShare("lucas", "", tc.id, tc.typ, now, now.Add(time.Hour), now); err == nil || code != tc.code {
+			t.Errorf("%s: code=%d err=%v, want %d", tc.name, code, err, tc.code)
+		}
+	}
+}
+
+// Both kinds may last 30 days, not a second more.
+func TestShareWindowCap(t *testing.T) {
+	e := shareTestServer(t, 1, nil)
+	now := time.Now()
+	for _, kind := range []string{"live", "vod"} {
+		create := func(d time.Duration) (int, error) {
+			var code int
+			var err error
+			if kind == "live" {
+				_, code, err = e.c.createLiveShare("lucas", "", "101", now, now.Add(d), now)
+			} else {
+				_, code, err = e.c.createVodShare("lucas", "", "501", "movie", now, now.Add(d), now)
+			}
+			return code, err
+		}
+		if code, err := create(30 * 24 * time.Hour); err != nil {
+			t.Errorf("%s 30 days: %d %v", kind, code, err)
+		}
+		if code, err := create(31 * 24 * time.Hour); err == nil || code != http.StatusBadRequest {
+			t.Errorf("%s 31 days: %d %v", kind, code, err)
+		}
+	}
+}
+
+// A link stored before kinds existed (no kind) is a live link.
+func TestShareWithoutKindIsLive(t *testing.T) {
+	s := newShareStore()
+	s.put(&types.LiveShare{Token: "old", StreamID: "101"})
+	if sh, _ := s.get("old"); sh.Kind != types.ShareKindLive {
+		t.Fatalf("kind = %q", sh.Kind)
+	}
+}
+
+// The create API defaults to live and rejects an unknown kind.
+func TestShareCreateAPIKinds(t *testing.T) {
+	e := shareTestServer(t, 1, nil)
+	r := gin.New()
+	r.POST("/shares", e.c.createShareAPI)
+	end := time.Now().Add(time.Hour).Format(time.RFC3339)
+	post := func(body string) (int, string) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/shares", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+	if code, body := post(`{"username":"lucas","stream_id":"101","ends_at":"` + end + `"}`); code != 200 || !strings.Contains(body, `"kind":"live"`) {
+		t.Errorf("default kind: %d %s", code, body)
+	}
+	if code, body := post(`{"username":"lucas","kind":"vod","vod_type":"movie","stream_id":"501","title":"X","ext":".exe","ends_at":"` + end + `"}`); code != 200 || !strings.Contains(body, `"title":"Movie One"`) || !strings.Contains(body, `"ext":".mkv"`) {
+		t.Errorf("vod: %d %s", code, body)
+	}
+	if code, _ := post(`{"username":"lucas","kind":"tv","stream_id":"101","ends_at":"` + end + `"}`); code != 400 {
+		t.Errorf("bad kind: %d", code)
 	}
 }

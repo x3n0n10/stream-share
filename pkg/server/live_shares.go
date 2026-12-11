@@ -58,7 +58,7 @@ const (
 	// shareMaxDevices is how many connections one share link may hold at once.
 	shareMaxDevices = 3
 	// shareMaxWindow caps how long a share link may be valid.
-	shareMaxWindow = 24 * time.Hour
+	shareMaxWindow = 30 * 24 * time.Hour
 	// shareRetention is how long ended links stay listed before being purged.
 	shareRetention = 7 * 24 * time.Hour
 	// shareIdentityLen is how many token characters name a share's identity
@@ -122,6 +122,9 @@ func tokenLabel(token string) string {
 }
 
 func (s *shareStore) put(sh *types.LiveShare) {
+	if sh.Kind == "" {
+		sh.Kind = types.ShareKindLive
+	}
 	s.mu.Lock()
 	s.byToken[sh.Token] = sh
 	s.mu.Unlock()
@@ -288,6 +291,15 @@ func (c *Config) liveChannel(streamID string, allowFetch bool) (map[string]inter
 		}
 		resp = r
 	}
+	found, err := findCatalogEntry(resp, streamID)
+	if err != nil {
+		warnCatalogRead("live channel", err)
+	}
+	return found, found != nil
+}
+
+// findCatalogEntry returns the catalogue entry whose stream_id is streamID.
+func findCatalogEntry(resp interface{}, streamID string) (map[string]interface{}, error) {
 	id := normalizeStreamID(streamID)
 	var found map[string]interface{}
 	err := catalogStoreOf(resp).each(func(m map[string]interface{}) bool {
@@ -296,14 +308,15 @@ func (c *Config) liveChannel(streamID string, allowFetch bool) (map[string]inter
 		}
 		return found == nil
 	})
-	if err != nil && found == nil {
-		warnCatalogRead("live channel", err)
+	if found != nil {
+		err = nil
 	}
-	return found, found != nil
+	return found, err
 }
 
-// createLiveShare validates and stores a new link.
-func (c *Config) createLiveShare(username, guest, streamID string, start, end, now time.Time) (*types.LiveShare, int, error) {
+// checkShareRequest normalizes and validates what live and VOD links share:
+// the creator, the guest label, the stream id and the window.
+func checkShareRequest(username, guest, streamID string, start, end, now time.Time) (string, string, string, int, error) {
 	username = strings.TrimSpace(username)
 	guest = strings.TrimSpace(guest)
 	if len([]rune(guest)) > 40 {
@@ -312,15 +325,24 @@ func (c *Config) createLiveShare(username, guest, streamID string, start, end, n
 	streamID = normalizeStreamID(strings.TrimSpace(streamID))
 	switch {
 	case username == "":
-		return nil, http.StatusBadRequest, fmt.Errorf("username is required")
+		return "", "", "", http.StatusBadRequest, fmt.Errorf("username is required")
 	case streamID == "" || !isValidStreamID(streamID):
-		return nil, http.StatusBadRequest, fmt.Errorf("invalid stream_id")
+		return "", "", "", http.StatusBadRequest, fmt.Errorf("invalid stream_id")
 	case !end.After(start):
-		return nil, http.StatusBadRequest, fmt.Errorf("the end must be after the start")
+		return "", "", "", http.StatusBadRequest, fmt.Errorf("the end must be after the start")
 	case end.Sub(start) > shareMaxWindow:
-		return nil, http.StatusBadRequest, fmt.Errorf("a share link may last at most %s", shareMaxWindow)
+		return "", "", "", http.StatusBadRequest, fmt.Errorf("a share link may last at most %s", shareMaxWindow)
 	case !end.After(now):
-		return nil, http.StatusBadRequest, fmt.Errorf("the window is already over")
+		return "", "", "", http.StatusBadRequest, fmt.Errorf("the window is already over")
+	}
+	return username, guest, streamID, http.StatusOK, nil
+}
+
+// createLiveShare validates and stores a new link.
+func (c *Config) createLiveShare(username, guest, streamID string, start, end, now time.Time) (*types.LiveShare, int, error) {
+	username, guest, streamID, code, err := checkShareRequest(username, guest, streamID, start, end, now)
+	if err != nil {
+		return nil, code, err
 	}
 	ch, ok := c.liveChannel(streamID, true)
 	if !ok {
@@ -334,14 +356,65 @@ func (c *Config) createLiveShare(username, guest, streamID string, start, end, n
 			return nil, http.StatusForbidden, fmt.Errorf("this channel is not offered to players")
 		}
 	}
+	return c.storeShare(&types.LiveShare{
+		Kind: types.ShareKindLive, StreamID: streamID, Title: strings.TrimSpace(catalogString(ch["name"])),
+		CreatedBy: username, Guest: guest, StartsAt: start, EndsAt: end, CreatedAt: now,
+	})
+}
+
+// createVodShare validates and stores a new link to a movie or a series
+// episode. Title and container extension come from the provider catalogue,
+// never from the client.
+func (c *Config) createVodShare(username, guest, streamID, vodType string, start, end, now time.Time) (*types.LiveShare, int, error) {
+	if vodType != types.ShareVodMovie && vodType != types.ShareVodSeries {
+		return nil, http.StatusBadRequest, fmt.Errorf("vod_type must be movie or series")
+	}
+	username, guest, streamID, code, err := checkShareRequest(username, guest, streamID, start, end, now)
+	if err != nil {
+		return nil, code, err
+	}
+	var title, ext string
+	if vodType == types.ShareVodMovie {
+		resp, err := c.getCachedVODCatalog()
+		if err != nil {
+			return nil, http.StatusBadGateway, fmt.Errorf("movie catalogue unavailable: %w", err)
+		}
+		found, err := findCatalogEntry(resp, streamID)
+		if err != nil {
+			return nil, http.StatusBadGateway, fmt.Errorf("movie catalogue unreadable: %w", err)
+		}
+		if found == nil {
+			return nil, http.StatusNotFound, fmt.Errorf("unknown movie %s", streamID)
+		}
+		if c.catalogFilter.ActiveFor(filter.Movie) && !c.keepCatalogEntry(filter.Movie, found, c.categoryNames("get_vod_categories")) {
+			return nil, http.StatusForbidden, fmt.Errorf("this movie is not offered to players")
+		}
+		title, ext = strings.TrimSpace(catalogString(found["name"])), catalogString(found["container_extension"])
+	} else {
+		// shortcut: no catalogue filter for episodes (the index has no category), like the download path.
+		// Episode ids are not in get_series (that lists series): resolve them
+		// like the download path does, through the VOD M3U stream index.
+		ext, title = c.findVODExtensionInCache("series", streamID), c.findVODTitleInCache("series", streamID)
+		if ext == "" && title == "" {
+			return nil, http.StatusNotFound, fmt.Errorf("unknown episode %s", streamID)
+		}
+	}
+	if ext = strings.TrimPrefix(strings.TrimSpace(ext), "."); ext != "" {
+		ext = "." + ext
+	}
+	return c.storeShare(&types.LiveShare{
+		Kind: types.ShareKindVOD, VodType: vodType, Ext: ext, StreamID: streamID, Title: title,
+		CreatedBy: username, Guest: guest, StartsAt: start, EndsAt: end, CreatedAt: now,
+	})
+}
+
+// storeShare gives sh a token, persists it and makes it live.
+func (c *Config) storeShare(sh *types.LiveShare) (*types.LiveShare, int, error) {
 	token, err := c.newShareToken()
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
-	sh := &types.LiveShare{
-		Token: token, StreamID: streamID, Title: strings.TrimSpace(catalogString(ch["name"])),
-		CreatedBy: username, Guest: guest, StartsAt: start, EndsAt: end, CreatedAt: now,
-	}
+	sh.Token = token
 	if c.db != nil && c.db.IsInitialized() {
 		if err := c.db.CreateLiveShare(sh); err != nil {
 			return nil, http.StatusInternalServerError, fmt.Errorf("store share link: %w", err)
@@ -349,11 +422,11 @@ func (c *Config) createLiveShare(username, guest, streamID string, start, end, n
 	}
 	c.shares.put(sh)
 	forWhom := ""
-	if guest != "" {
-		forWhom = " (guest " + guest + ")"
+	if sh.Guest != "" {
+		forWhom = " (guest " + sh.Guest + ")"
 	}
-	utils.InfoLog("Share link %s created by %s%s for %s, %s → %s", tokenLabel(token), username, forWhom,
-		c.streamLabel(streamID), start.Format("2006-01-02 15:04"), end.Format("2006-01-02 15:04"))
+	utils.InfoLog("Share link %s created by %s%s for %s, %s → %s", tokenLabel(token), sh.CreatedBy, forWhom,
+		c.streamLabel(sh.StreamID), sh.StartsAt.Format("2006-01-02 15:04"), sh.EndsAt.Format("2006-01-02 15:04"))
 	return sh, http.StatusOK, nil
 }
 
@@ -552,8 +625,8 @@ func (c *Config) shareViewOf(ctx *gin.Context, sh *types.LiveShare, now time.Tim
 }
 
 // createShareAPI POST /api/internal/shares
-// {username, guest?, stream_id, starts_at?, ends_at} (RFC 3339; starts_at
-// defaults to now).
+// {username, guest?, kind?, vod_type?, stream_id, starts_at?, ends_at} (RFC
+// 3339; starts_at defaults to now; kind defaults to live).
 func (c *Config) createShareAPI(ctx *gin.Context) {
 	if c.shares == nil {
 		ctx.JSON(http.StatusServiceUnavailable, types.APIResponse{Success: false, Error: "share links unavailable"})
@@ -563,6 +636,8 @@ func (c *Config) createShareAPI(ctx *gin.Context) {
 		Username string `json:"username"`
 		Guest    string `json:"guest"`
 		StreamID string `json:"stream_id"`
+		Kind     string `json:"kind"`
+		VodType  string `json:"vod_type"`
 		StartsAt string `json:"starts_at"`
 		EndsAt   string `json:"ends_at"`
 	}
@@ -585,7 +660,16 @@ func (c *Config) createShareAPI(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, types.APIResponse{Success: false, Error: "ends_at must be RFC 3339"})
 		return
 	}
-	sh, code, err := c.createLiveShare(req.Username, req.Guest, req.StreamID, start, end, now)
+	var sh *types.LiveShare
+	var code int
+	switch req.Kind {
+	case "", types.ShareKindLive:
+		sh, code, err = c.createLiveShare(req.Username, req.Guest, req.StreamID, start, end, now)
+	case types.ShareKindVOD:
+		sh, code, err = c.createVodShare(req.Username, req.Guest, req.StreamID, req.VodType, start, end, now)
+	default:
+		code, err = http.StatusBadRequest, fmt.Errorf("kind must be live or vod")
+	}
 	if err != nil {
 		ctx.JSON(code, types.APIResponse{Success: false, Error: err.Error()})
 		return

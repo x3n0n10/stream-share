@@ -460,7 +460,7 @@ func (c *Config) Serve() error {
 	}
 
 	if err := c.playlistInitialization(); err != nil {
-		utils.ErrorLog("Playlist initialization failed: %v", err)
+		utils.ErrorLog("Playlist initialization failed: %s", utils.ErrForLog(err))
 		return err
 	}
 
@@ -553,6 +553,13 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	if os.Getenv(gin.EnvGinMode) == "" {
 		gin.SetMode(gin.ReleaseMode)
 	}
+	// Disable gin's debug route printing unconditionally: the Xtream stream
+	// routes embed the provider's username and password in their patterns
+	// (routes.go), so even in debug mode gin must not print them at startup.
+	// A no-op (non-nil) function is required: setting DebugPrintRouteFunc to
+	// nil makes gin fall back to its default printer, which still leaks.
+	// Intentional tradeoff: route-debug output is lost entirely.
+	gin.DebugPrintRouteFunc = func(httpMethod, absolutePath, handlerName string, nuHandlers int) {}
 	router := gin.New()
 	if err := c.applyTrustedProxies(router); err != nil {
 		return nil, fmt.Errorf("invalid trusted proxy list: %w", err)
@@ -669,7 +676,7 @@ func (c *Config) refreshAPIChannelIndex() {
 	// keep getting) the last good catalogue.
 	e, stale, err := fetchCatalogEntry(c.catalogKey("get_live_streams"), true, c.catalogFetcher("get_live_streams", nil))
 	if err != nil || stale {
-		utils.WarnLog("stream_names refresh: get_live_streams failed: %v", err)
+		utils.WarnLog("stream_names refresh: get_live_streams failed: %s", utils.ErrForLog(err))
 		return
 	}
 	if n := c.harvestChannelNames(e.data); n > 0 {

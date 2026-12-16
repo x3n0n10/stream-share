@@ -54,7 +54,7 @@ func (c *Config) pickVODExtension(ctx *gin.Context, basePath, streamID string) s
 		probeURL := c.providerStreamURL(basePath, streamID+ext)
 		req, reqErr := http.NewRequestWithContext(context.Background(), "HEAD", probeURL, nil)
 		if reqErr != nil {
-			utils.DebugLog("VOD probe: failed to build HEAD request for %s: %v", utils.MaskURL(probeURL), reqErr)
+			utils.DebugLog("VOD probe: failed to build HEAD request for %s: %s", utils.MaskURL(probeURL), utils.ErrForLog(reqErr))
 			continue
 		}
 		req.Header.Set("User-Agent", utils.GetIPTVUserAgent())
@@ -63,7 +63,7 @@ func (c *Config) pickVODExtension(ctx *gin.Context, basePath, streamID string) s
 		resp, err := client.Do(req)
 		if err != nil {
 			// Providers often RST HEAD; keep this low-noise
-			utils.DebugLog("VOD probe skipped/noisy for %s: %v", utils.MaskURL(probeURL), err)
+			utils.DebugLog("VOD probe skipped/noisy for %s: %s", utils.MaskURL(probeURL), utils.ErrForLog(err))
 			continue
 		}
 		_ = resp.Body.Close()

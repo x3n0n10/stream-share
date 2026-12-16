@@ -20,10 +20,9 @@
 package server
 
 import (
-	"bytes"
 	"crypto/subtle"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -84,11 +83,23 @@ func (c *Config) apiKeyAuth() gin.HandlerFunc {
 	}
 }
 
-// authRequest represents credentials supplied via form/query params
-// for endpoints using GET/POST with standard query binding.
-type authRequest struct {
-	Username string `form:"username" binding:"required"`
-	Password string `form:"password" binding:"required"`
+// errMissingCredentials marks a viewer request without a username or password.
+var errMissingCredentials = errors.New("missing username or password")
+
+// viewerCredentials extracts the username/password pair of a viewer request
+// with viewerForm's bounded parsing, aborting with 400 when either is missing.
+// The full parameter set is returned for handlers needing more (player_api).
+func viewerCredentials(ctx *gin.Context) (username, password string, q url.Values, ok bool) {
+	q, ok = viewerForm(ctx)
+	if !ok {
+		return "", "", nil, false
+	}
+	username, password = q.Get("username"), q.Get("password")
+	if username == "" || password == "" {
+		_ = ctx.AbortWithError(http.StatusBadRequest, errMissingCredentials)
+		return "", "", nil, false
+	}
+	return username, password, q, true
 }
 
 // recentlyAuthenticated tracks client IPs that have successfully
@@ -152,19 +163,16 @@ func requireRecentAuth(ctx *gin.Context) {
 	}
 }
 
-// authenticate validates form/query credentials using LDAP (if enabled) or
-// local credentials. Used for GET/POST endpoints.
+// authenticate validates viewer credentials from the query string or an
+// application/x-www-form-urlencoded body with viewerForm's bounded parsing.
 func (c *Config) authenticate(ctx *gin.Context) {
 	utils.DebugLog("-> Incoming URL: %s", c.redactRequestURI(ctx.Request.URL, ctx.FullPath()))
-	var authReq authRequest
-	if err := ctx.Bind(&authReq); err != nil {
-		utils.DebugLog("Bind error: %v", err)
-		_ = ctx.AbortWithError(http.StatusBadRequest, err)
+	username, password, _, ok := viewerCredentials(ctx)
+	if !ok {
 		return
 	}
-
-	if !c.credentialsValid(authReq.Username, authReq.Password) {
-		utils.DebugLog("Authentication failed for user: %s", authReq.Username)
+	if !c.credentialsValid(username, password) {
+		utils.DebugLog("Authentication failed for user: %s", username)
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
@@ -187,36 +195,23 @@ func (c *Config) credentialsValid(user, pass string) bool {
 	return userMatch&passMatch&configured == 1
 }
 
-// appAuthenticate validates credentials for application/x-www-form-urlencoded
-// bodies (player_api POST). It replays the body to allow downstream reading.
+// appAuthenticate validates player_api.php POST credentials and stores the
+// bounded parameters for xtreamPlayerAPIPOST, so the body is read once, not
+// replayed into a second unbounded read.
 func (c *Config) appAuthenticate(ctx *gin.Context) {
 	utils.DebugLog("-> Incoming URL: %s", c.redactRequestURI(ctx.Request.URL, ctx.FullPath()))
-
-	contents, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.AbortWithError(http.StatusInternalServerError, err) // nolint: errcheck
-		return
-	}
-
-	q, err := url.ParseQuery(string(contents))
-	if err != nil {
-		ctx.AbortWithError(http.StatusInternalServerError, err) // nolint: errcheck
-		return
-	}
-	if len(q["username"]) == 0 || len(q["password"]) == 0 {
-		ctx.AbortWithError(http.StatusBadRequest, fmt.Errorf("bad body url query parameters")) // nolint: errcheck
+	username, password, q, ok := viewerCredentials(ctx)
+	if !ok {
 		return
 	}
 	utils.DebugLog("App auth from %s", ctx.ClientIP())
-
-	if !c.credentialsValid(q["username"][0], q["password"][0]) {
-		utils.DebugLog("App authentication failed for user: %s", q["username"][0])
+	if !c.credentialsValid(username, password) {
+		utils.DebugLog("App authentication failed for user: %s", username)
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-
 	recordRecentAuth(ctx)
-	ctx.Request.Body = io.NopCloser(bytes.NewReader(contents))
+	ctx.Set(playerAPIFormKey, q)
 }
 
 // ldapAuthenticate binds with an optional service account, finds the user DN,

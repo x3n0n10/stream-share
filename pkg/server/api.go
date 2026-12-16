@@ -45,6 +45,9 @@ func (c *Config) setupInternalAPI(r *gin.Engine) {
 
 	api := r.Group("/api/internal")
 	api.Use(c.apiKeyAuth())
+	// Bound request bodies after authentication: unauthenticated callers are
+	// rejected before any buffering, and handlers never read unbounded JSON.
+	api.Use(boundedJSONBody())
 
 	// Recover panics so they don't take down the server; the detail goes to
 	// the log only, since panic text can expose internals to API callers

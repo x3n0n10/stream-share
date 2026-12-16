@@ -117,6 +117,7 @@ type Config struct {
 
 // NewServer initializes a new server configuration with all necessary components.
 func NewServer(config *config.ProxyConfig) (*Config, error) {
+	// Fail closed on auth configuration before any initialization (see config.ValidateAuth).
 	if err := config.ValidateAuth(); err != nil {
 		return nil, err
 	}

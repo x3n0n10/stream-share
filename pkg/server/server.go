@@ -28,7 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
 	"github.com/jamesnetherton/m3u"
 	"github.com/lucasduport/stream-share/pkg/catchup"
 	"github.com/lucasduport/stream-share/pkg/config"
@@ -41,7 +41,6 @@ import (
 	"github.com/lucasduport/stream-share/pkg/utils"
 	xtreamapi "github.com/lucasduport/stream-share/pkg/xtream"
 
-	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
@@ -560,7 +559,7 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	}
 	router.Use(c.quietRequestLogger())
 	router.Use(gin.Recovery())
-	router.Use(cors.Default())
+	router.Use(c.corsMiddleware())
 	utils.InfoLog("Setting up routes and internal API...")
 
 	// Setup API routes for Discord bot and other internal tools

@@ -1118,7 +1118,7 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 	buffer.markReady(uerr)
 
 	if uerr != nil {
-		utils.ErrorLog("Upstream failed for %s: %s", sm.streamLabel(buffer.streamID), uerr.Error())
+		utils.ErrorLog("Upstream failed for %s: %s", sm.streamLabel(buffer.streamID), utils.ErrForLog(uerr))
 
 		if !slating {
 			sm.stopStreamLocking(buffer)

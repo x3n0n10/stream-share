@@ -141,6 +141,7 @@ It supports:
 			PublicBaseURL:       viper.GetString("public-base-url"),
 			FailoverKey:         viper.GetString("failover-key"),
 			FailoverInstances:   viper.GetString("failover-instances"),
+			CorsAllowedOrigins:  viper.GetString("cors-allowed-origins"),
 
 			// VOD caching
 			VODCacheEnabled:    viper.GetBool("vod-cache-enabled"),
@@ -300,6 +301,7 @@ func init() {
 	// Reverse proxy / public URL configuration
 	rootCmd.Flags().Bool("reverse-proxy-enabled", false, "Behind a reverse proxy: drop the port in generated public URLs")
 	rootCmd.Flags().String("public-base-url", "", "Public base URL used for generated download links (e.g. https://example.com)")
+	rootCmd.Flags().String("cors-allowed-origins", "", "Comma-separated exact browser origins allowed cross-origin (CORS) access, e.g. \"https://dashboard.example.com\"; empty denies all cross-origin browser requests (IPTV players are unaffected)")
 
 	rootCmd.Flags().String("failover-key", "", "Key other StreamShare instances present to borrow a provider connection for a live channel; empty = this instance never lends")
 	rootCmd.Flags().String("failover-instances", "", `Ordered JSON list of the instances to try when a live channel cannot start here: [{"name":"...","url":"http://...","key":"..."}]`)

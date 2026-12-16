@@ -240,7 +240,7 @@ func ldapAuthenticate(server, baseDN, bindDN, bindPassword, userAttr, groupAttr,
 
 	// Search for user DN
 	filter := fmt.Sprintf("(%s=%s)", userAttr, ldap.EscapeFilter(username))
-	utils.DebugLog("LDAP search: baseDN=%s, filter=%s", baseDN, filter)
+	utils.DebugLog("LDAP search: baseDN=%s", baseDN)
 	searchRequest := ldap.NewSearchRequest(
 		baseDN,
 		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 1, 0, false,
@@ -254,11 +254,11 @@ func ldapAuthenticate(server, baseDN, bindDN, bindPassword, userAttr, groupAttr,
 		return false
 	}
 	if len(sr.Entries) == 0 {
-		utils.DebugLog("LDAP search: no entries found for user: %s", username)
+		utils.DebugLog("LDAP search: no entries found for user: %s", utils.MaskString(username))
 		return false
 	}
 	userDN := sr.Entries[0].DN
-	utils.DebugLog("LDAP user DN found: %s", userDN)
+	utils.DebugLog("LDAP user DN found: %s", utils.MaskString(userDN))
 
 	// Check group membership if requiredGroup is specified
 	if requiredGroup != "" && groupAttr != "" {
@@ -273,19 +273,19 @@ func ldapAuthenticate(server, baseDN, bindDN, bindPassword, userAttr, groupAttr,
 			}
 		}
 		if !hasGroup {
-			utils.DebugLog("LDAP user %s is not a member of required group: %s", username, requiredGroup)
+			utils.DebugLog("LDAP user %s is not a member of required group: %s", utils.MaskString(username), requiredGroup)
 			return false
 		}
-		utils.DebugLog("LDAP user %s is a member of required group: %s", username, requiredGroup)
+		utils.DebugLog("LDAP user %s is a member of required group: %s", utils.MaskString(username), requiredGroup)
 	}
 
 	// Try to bind as user
-	utils.DebugLog("LDAP user bind attempt: DN=%s", userDN)
+	utils.DebugLog("LDAP user bind attempt: DN=%s", utils.MaskString(userDN))
 	if err := l.Bind(userDN, password); err != nil {
 		utils.DebugLog("LDAP user bind error: %v", err)
 		return false
 	}
-	utils.DebugLog("LDAP user bind succeeded for user: %s", username)
+	utils.DebugLog("LDAP user bind succeeded for user: %s", utils.MaskString(username))
 	return true
 }
 

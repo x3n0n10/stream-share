@@ -86,20 +86,15 @@ func (c *Config) apiKeyAuth() gin.HandlerFunc {
 // errMissingCredentials marks a viewer request without a username or password.
 var errMissingCredentials = errors.New("missing username or password")
 
-// viewerCredentials extracts the username/password pair of a viewer request
-// with viewerForm's bounded parsing, aborting with 400 when either is missing.
-// The full parameter set is returned for handlers needing more (player_api).
-func viewerCredentials(ctx *gin.Context) (username, password string, q url.Values, ok bool) {
-	q, ok = viewerForm(ctx)
-	if !ok {
-		return "", "", nil, false
-	}
-	username, password = q.Get("username"), q.Get("password")
+// requireCredentials extracts the username/password pair from parsed parameters,
+// aborting with 400 when either is missing.
+func requireCredentials(ctx *gin.Context, q url.Values) (string, string, bool) {
+	username, password := q.Get("username"), q.Get("password")
 	if username == "" || password == "" {
 		_ = ctx.AbortWithError(http.StatusBadRequest, errMissingCredentials)
-		return "", "", nil, false
+		return "", "", false
 	}
-	return username, password, q, true
+	return username, password, true
 }
 
 // recentlyAuthenticated tracks client IPs that have successfully
@@ -167,12 +162,16 @@ func requireRecentAuth(ctx *gin.Context) {
 // application/x-www-form-urlencoded body with viewerForm's bounded parsing.
 func (c *Config) authenticate(ctx *gin.Context) {
 	utils.DebugLog("-> Incoming URL: %s", c.redactRequestURI(ctx.Request.URL, ctx.FullPath()))
-	username, password, _, ok := viewerCredentials(ctx)
+	q, ok := viewerForm(ctx)
+	if !ok {
+		return
+	}
+	username, password, ok := requireCredentials(ctx, q)
 	if !ok {
 		return
 	}
 	if !c.credentialsValid(username, password) {
-		utils.DebugLog("Authentication failed for user: %s", username)
+		utils.DebugLog("Authentication failed for user: %s", utils.MaskString(username))
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
@@ -195,18 +194,22 @@ func (c *Config) credentialsValid(user, pass string) bool {
 	return userMatch&passMatch&configured == 1
 }
 
-// appAuthenticate validates player_api.php POST credentials and stores the
-// bounded parameters for xtreamPlayerAPIPOST, so the body is read once, not
-// replayed into a second unbounded read.
+// appAuthenticate validates player_api.php POST credentials from the body
+// alone, as before, and stores the bounded parameters for xtreamPlayerAPIPOST
+// so the body is read once, not replayed.
 func (c *Config) appAuthenticate(ctx *gin.Context) {
 	utils.DebugLog("-> Incoming URL: %s", c.redactRequestURI(ctx.Request.URL, ctx.FullPath()))
-	username, password, q, ok := viewerCredentials(ctx)
+	q, ok := playerAPIBody(ctx)
+	if !ok {
+		return
+	}
+	username, password, ok := requireCredentials(ctx, q)
 	if !ok {
 		return
 	}
 	utils.DebugLog("App auth from %s", ctx.ClientIP())
 	if !c.credentialsValid(username, password) {
-		utils.DebugLog("App authentication failed for user: %s", username)
+		utils.DebugLog("App authentication failed for user: %s", utils.MaskString(username))
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}

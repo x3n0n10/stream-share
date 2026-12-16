@@ -199,13 +199,9 @@ It supports:
 			conf.AdvertisedPort = conf.HostConfig.Port
 		}
 
-		// Fail closed on authentication configuration before anything starts:
-		// missing/empty local credentials or the known default pair abort startup.
-		if err := conf.ValidateAuth(); err != nil {
-			log.Fatal(err)
-		}
-
-		// Initialize and start the server
+		// Initialize and start the server. Authentication configuration is
+		// validated fail-closed at the top of server.NewServer, so an invalid
+		// config aborts startup here via the error return below.
 		server, err := server.NewServer(conf)
 		if err != nil {
 			log.Fatal(err)

@@ -112,6 +112,10 @@ type Config struct {
 	// catalogFilter is the compiled catalogue filter; nil keeps everything, and
 	// every filtering path checks for nil first so it costs nothing when unset.
 	catalogFilter *filter.Set
+
+	// failures rate-limits failed credential checks (see auth_limiter.go).
+	failures     *failureLimiter
+	failuresOnce sync.Once
 }
 
 // NewServer initializes a new server configuration with all necessary components.

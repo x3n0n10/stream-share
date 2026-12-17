@@ -170,7 +170,9 @@ func (c *Config) authenticate(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	if !c.credentialsValid(username, password) {
+	ok = c.credentialsValid(username, password)
+	markAuthResult(ctx, ok)
+	if !ok {
 		utils.DebugLog("Authentication failed for user: %s", utils.MaskString(username))
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
@@ -208,7 +210,9 @@ func (c *Config) appAuthenticate(ctx *gin.Context) {
 		return
 	}
 	utils.DebugLog("App auth from %s", ctx.ClientIP())
-	if !c.credentialsValid(username, password) {
+	ok = c.credentialsValid(username, password)
+	markAuthResult(ctx, ok)
+	if !ok {
 		utils.DebugLog("App authentication failed for user: %s", utils.MaskString(username))
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
@@ -319,10 +323,12 @@ func (c *Config) authWithPathCredentials() gin.HandlerFunc {
 		utils.DebugLog("Path credentials auth check: username=%s, IP=%s", username, ip)
 
 		if !c.credentialsValid(username, password) {
-			utils.DebugLog("Authentication failed for user in path: %s", username)
+			utils.DebugLog("Authentication failed for user in path: %s", utils.MaskString(username))
+			markAuthResult(ctx, false)
 			ctx.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
+		markAuthResult(ctx, true)
 
 		// Track the viewer by client IP unless LDAP is on: a shared local login
 		// would otherwise collapse every device into one session/history
@@ -339,7 +345,7 @@ func (c *Config) authWithPathCredentials() gin.HandlerFunc {
 		} else {
 			c.sessionManager.RegisterUser(identity, ip, userAgent)
 			// Per request: RegisterUser itself logs a genuinely new session.
-			utils.DebugLog("authWithPathCredentials: session registered for user=%s ip=%s", username, ip)
+			utils.DebugLog("authWithPathCredentials: session registered for user=%s ip=%s", utils.MaskString(username), ip)
 		}
 		ctx.Set("username", identity)
 

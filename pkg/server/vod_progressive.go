@@ -197,9 +197,6 @@ func (d *vodDownload) class() provider.Class {
 	return provider.Background
 }
 
-// foreground reports whether the household is watching through this download.
-func (d *vodDownload) foreground() bool { return d.class() == provider.Foreground }
-
 // viewerLeft ends the grace: the viewer switched to another stream.
 func (d *vodDownload) viewerLeft() {
 	d.mu.Lock()

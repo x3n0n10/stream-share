@@ -110,7 +110,7 @@ func (c *Config) fetchToFile(ctx context.Context, dl *vodDownload, upstream, des
 			return true
 		}
 		release()
-		l, aErr := c.providerSlots.Acquire(ctx, label, dl.foreground)
+		l, aErr := c.providerSlots.AcquireClass(ctx, label, dl.class)
 		if aErr != nil {
 			return false
 		}

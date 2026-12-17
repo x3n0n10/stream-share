@@ -57,9 +57,26 @@ func (p *liveProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`[{"num":1,"stream_id":101,"name":"A| Channel One","category_id":"10","epg_channel_id":"one.a","stream_icon":"http://logo/one.png","is_adult":0},` +
 				`{"num":2,"stream_id":102,"name":"A| Channel Two","category_id":"10","epg_channel_id":"two.a","is_adult":0},` +
 				`{"num":3,"stream_id":103,"name":"B| Channel Three","category_id":"20","epg_channel_id":"three.b","is_adult":0}]`))
+		case "get_vod_categories":
+			_, _ = w.Write([]byte(`[{"category_id":"30","category_name":"A| Films"},{"category_id":"40","category_name":"B| Films"}]`))
+		case "get_vod_streams":
+			_, _ = w.Write([]byte(`[{"stream_id":501,"name":"A| Some Film","category_id":"30","container_extension":"mkv"},` +
+				`{"stream_id":502,"name":"B| Other Film","category_id":"40","container_extension":"mp4"}]`))
+		case "get_series_categories":
+			_, _ = w.Write([]byte(`[{"category_id":"50","category_name":"A| Shows"}]`))
+		case "get_series":
+			_, _ = w.Write([]byte(`[{"series_id":70,"name":"Some Show","category_id":"50"}]`))
+		case "get_series_info":
+			_, _ = w.Write([]byte(`{"info":{"name":"Some Show"},"episodes":{"1":[` +
+				`{"id":"701","episode_num":2,"season":1,"title":"Pilot","container_extension":"mkv"}]}}`))
 		default:
 			_, _ = w.Write([]byte(`[]`))
 		}
+		return
+	}
+	if strings.Contains(r.URL.Path, "/movie/") || strings.Contains(r.URL.Path, "/series/") {
+		atomic.AddInt32(&p.total, 1)
+		http.ServeContent(w, r, "f", time.Time{}, strings.NewReader(vodTestFile))
 		return
 	}
 	if p.failStatus != 0 {
@@ -130,6 +147,7 @@ func shareTestServer(t *testing.T, capacity int, rules *filter.Config) *shareEnv
 	r := gin.New()
 	r.GET("/share/:token", c.handleSharePlaylist)
 	r.GET("/share/:token/live.ts", c.handleShareStream)
+	r.GET("/share/:token/vod", c.handleShareVOD)
 	r.GET("/household/:id", func(ctx *gin.Context) {
 		ctx.Set("username", "lucas")
 		c.xtreamStreamHandler(ctx)
@@ -255,7 +273,7 @@ func TestShareCreationValidation(t *testing.T) {
 			code       int
 		}{
 			{"end before start", "101", now.Add(time.Hour), now, http.StatusBadRequest},
-			{"too long", "101", now, now.Add(25 * time.Hour), http.StatusBadRequest},
+			{"too long", "101", now, now.Add(31 * 24 * time.Hour), http.StatusBadRequest},
 			{"already over", "101", now.Add(-3 * time.Hour), now.Add(-time.Hour), http.StatusBadRequest},
 			{"unknown channel", "999", now, now.Add(time.Hour), http.StatusNotFound},
 			{"filtered channel", "103", now, now.Add(time.Hour), http.StatusForbidden},

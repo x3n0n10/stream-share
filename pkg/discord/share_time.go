@@ -25,7 +25,7 @@ import (
 )
 
 // shareMaxWindow mirrors the server's cap on how long a share link may last.
-const shareMaxWindow = 24 * time.Hour
+const shareMaxWindow = 30 * 24 * time.Hour
 
 var (
 	reClock    = regexp.MustCompile(`^(\d{1,2})(?:[:h](\d{2}))?h?$`)

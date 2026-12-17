@@ -136,6 +136,7 @@ type VODResult struct {
 	StreamType string
 	// Series metadata when StreamType is "series"
 	SeriesTitle  string
+	SeriesID     string `json:",omitempty"`
 	Season       int
 	Episode      int
 	EpisodeTitle string
@@ -151,8 +152,8 @@ type TemporaryLink struct {
 	Title     string
 }
 
-// LiveShare is a scheduled share link to one live channel: anyone holding the
-// token may watch that channel between StartsAt and EndsAt, on behalf of
+// LiveShare is a scheduled share link to one live channel, movie or episode
+// (see Kind): anyone holding the token may watch it between StartsAt and EndsAt, on behalf of
 // CreatedBy (a household user), until it ends or is revoked.
 type LiveShare struct {
 	Token     string `json:"token"`
@@ -160,12 +161,24 @@ type LiveShare struct {
 	Title     string `json:"title"`
 	CreatedBy string `json:"created_by"`
 	// Guest optionally names who the link is for, to tell links apart.
-	Guest     string     `json:"guest,omitempty"`
+	Guest string `json:"guest,omitempty"`
+	// Kind is ShareKindLive (a channel) or ShareKindVOD (a movie or episode).
+	Kind string `json:"kind"`
+	// VodType is "movie" or "series" (an episode) for a VOD share.
+	VodType string `json:"vod_type,omitempty"`
+	// Ext is a VOD share's container extension (".mkv"), from the catalog.
+	Ext       string     `json:"ext,omitempty"`
 	StartsAt  time.Time  `json:"starts_at"`
 	EndsAt    time.Time  `json:"ends_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 }
+
+// Share link kinds, see LiveShare.Kind.
+const (
+	ShareKindLive = "live"
+	ShareKindVOD  = "vod"
+)
 
 // Share link states, see LiveShare.State.
 const (

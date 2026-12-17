@@ -578,6 +578,7 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	// Live share links: the token is the credential (see live_shares.go).
 	router.GET("/share/:token", c.handleSharePlaylist)
 	router.GET("/share/:token/live.ts", c.handleShareStream)
+	router.GET("/share/:token/vod", c.handleShareVOD)
 	if c.FailoverKey != "" {
 		router.GET("/api/failover/live", c.handleFailoverLive)
 	}

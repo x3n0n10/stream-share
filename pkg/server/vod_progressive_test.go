@@ -553,7 +553,7 @@ func BenchmarkProgressiveRead(b *testing.B) {
 		dl := newVODDownload(dest)
 		dl.setTotal(int64(len(data)))
 		dl.advance(int64(len(data)))
-		run(b, func(ctx *gin.Context) { c.serveVODDownload(ctx, dl, "x", "", false) })
+		run(b, func(ctx *gin.Context) { c.serveVODDownload(ctx, dl, "x", "", false, false) })
 	})
 	b.Run("finished-file", func(b *testing.B) {
 		run(b, func(ctx *gin.Context) { serveLocalFileRange(ctx, dest, "video/x-matroska", "", false) })

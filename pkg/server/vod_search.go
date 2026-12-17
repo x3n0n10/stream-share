@@ -759,6 +759,7 @@ func (c *Config) searchXtreamSeries(query string) ([]types.VODResult, error) {
 					StreamID:     streamID,
 					StreamType:   "series",
 					SeriesTitle:  seriesName,
+					SeriesID:     r.match.id,
 					Season:       seasonNum,
 					Episode:      epNum,
 					EpisodeTitle: title,

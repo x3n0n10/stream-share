@@ -606,51 +606,14 @@ func (c *Config) handleTemporaryLink(ctx *gin.Context) {
 		return
 	}
 
-	// Normalize the stream ID and classify its type once for both the view
-	// registration and the cache lookup below.
-	idRaw := strings.TrimSuffix(tempLink.StreamID, path.Ext(tempLink.StreamID))
-	basePath := classifyStreamType(tempLink.URL, "movie")
-
-	defer c.registerVODView(tempLink.Username, idRaw, basePath, tempLink.Title)()
-
-	// If cached locally, serve from disk (normalize ID without extension)
-	if c.db != nil && tempLink.StreamID != "" {
-		if entry := c.cachedVODEntry(idRaw); entry != nil {
-			file := entry.FilePath
-			utils.InfoLog("Download via cache for %s -> %s", c.vodLabel(tempLink.StreamID), file)
-			ext := strings.ToLower(path.Ext(file))
-			if ext == "" {
-				ext = ".mp4"
-			}
-			c.touchVODCache(idRaw)
-			serveLocalFileRange(ctx, file, contentTypeForPath(file), sanitiseFilename(tempLink.Title)+ext, true)
-			return
-		}
-
-		// Cache miss: when VOD caching is enabled, start (or join) the
-		// background download and serve this download from it, so future
-		// requests serve from local disk and this one opens no second provider
-		// connection. This realizes the "always cache" policy.
-		if c.VODCacheEnabled {
-			upstream, dest, _ := c.resolveVODTarget(basePath, "", tempLink.StreamID, false)
-			expires := time.Now().Add(7 * 24 * time.Hour)
-			dl := c.startBackgroundDownload(upstream, dest, idRaw, basePath, expires, nil)
-			c.serveVODDownload(ctx, dl, vodCachedLabel(idRaw), sanitiseFilename(tempLink.Title)+path.Ext(dest), true)
-			return
-		}
-	}
-
-	// Fallback: proxy upstream URL
 	targetURL, err := url.Parse(tempLink.URL)
 	if err != nil {
 		utils.ErrorLog("Invalid URL in temporary link: %v", err)
 		ctx.AbortWithStatus(http.StatusInternalServerError)
 		return
 	}
-	ext := strings.ToLower(path.Ext(targetURL.Path))
-	if ext == "" {
-		ext = ".mp4"
-	}
-	ctx.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s%s"`, sanitiseFilename(tempLink.Title), ext))
-	c.stream(ctx, targetURL)
+	basePath := classifyStreamType(tempLink.URL, "movie")
+	idRaw := strings.TrimSuffix(tempLink.StreamID, path.Ext(tempLink.StreamID))
+	defer c.registerVODView(tempLink.Username, idRaw, basePath, tempLink.Title)()
+	c.serveVODFile(ctx, vodFile{id: tempLink.StreamID, basePath: basePath, title: tempLink.Title, upstream: targetURL, attachment: true})
 }

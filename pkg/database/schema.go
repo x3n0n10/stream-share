@@ -183,6 +183,18 @@ func (m *DBManager) initSchema() error {
 		utils.ErrorLog("Failed to add guest to live_shares: %v", err)
 		return fmt.Errorf("failed to add guest to live_shares: %w", err)
 	}
+	// kind: live (a channel) or vod (a movie or episode, vod_type movie or
+	// series, ext its container extension).
+	for _, col := range []string{
+		`kind TEXT NOT NULL DEFAULT 'live'`,
+		`vod_type TEXT NOT NULL DEFAULT ''`,
+		`ext TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := m.db.Exec(`ALTER TABLE live_shares ADD COLUMN IF NOT EXISTS ` + col); err != nil {
+			utils.ErrorLog("Failed to add %s to live_shares: %v", col, err)
+			return fmt.Errorf("failed to add column to live_shares: %w", err)
+		}
+	}
 
 	utils.InfoLog("Database schema initialized successfully")
 	return nil

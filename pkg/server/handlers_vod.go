@@ -602,9 +602,11 @@ func (c *Config) handleTemporaryLink(ctx *gin.Context) {
 	tempLink, err := c.sessionManager.GetTemporaryLink(token)
 	if err != nil {
 		utils.DebugLog("Temporary link not found: %v", err)
+		markAuthResult(ctx, false)
 		ctx.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	markAuthResult(ctx, true) // validated; later cache/upstream outcomes are not guesses
 
 	targetURL, err := url.Parse(tempLink.URL)
 	if err != nil {

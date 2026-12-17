@@ -587,12 +587,12 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	}
 
 	// Add temporary link download route
-	router.GET("/download/:token", c.handleTemporaryLink)
+	router.GET("/download/:token", c.failLimit("token", false), c.handleTemporaryLink)
 
 	// Live share links: the token is the credential (see live_shares.go).
-	router.GET("/share/:token", c.handleSharePlaylist)
-	router.GET("/share/:token/live.ts", c.handleShareStream)
-	router.GET("/share/:token/vod", c.handleShareVOD)
+	router.GET("/share/:token", c.failLimit("token", false), c.handleSharePlaylist)
+	router.GET("/share/:token/live.ts", c.failLimit("token", false), c.handleShareStream)
+	router.GET("/share/:token/vod", c.failLimit("token", false), c.handleShareVOD)
 	if c.FailoverKey != "" {
 		router.GET("/api/failover/live", c.handleFailoverLive)
 	}

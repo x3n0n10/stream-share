@@ -76,11 +76,11 @@ func TestParseShareWindowErrors(t *testing.T) {
 		{"", ""},                                 // end required
 		{"", "soon"},                             // unreadable end
 		{"later", "2h"},                          // unreadable start
-		{"", "25h"},                              // over the 24h cap
+		{"", "745h"},                             // over the 30-day cap
 		{"21:00", "2026-10-27 20:00"},            // end before start
 		{"2026-10-20 18:00", "2026-10-20 20:00"}, // already over
 		{"demain 25:00", "2h"},                   // invalid clock
-		{"2026-10-27 21:00", "2026-10-28 22:00"}, // 25h window
+		{"2026-10-27 21:00", "2026-11-27 22:00"}, // over 30 days
 	}
 	for _, tc := range cases {
 		if s, e, err := parseShareWindow(tc.start, tc.until, now); err == nil {

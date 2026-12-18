@@ -617,7 +617,7 @@ func (c *Config) streamVODWithCache(ctx *gin.Context, basePath, defaultExt strin
 				utils.ErrorLog("Failed to record %s cache entry for %s: %v", basePath, idRaw, err)
 			}
 		})
-		c.serveVODDownload(ctx, dl, vodCachedLabel(idRaw), "", false)
+		c.serveVODDownload(ctx, dl, vodCachedLabel(idRaw), "", false, false)
 		return
 	}
 

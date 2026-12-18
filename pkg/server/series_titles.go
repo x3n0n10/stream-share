@@ -96,11 +96,11 @@ func (c *Config) harvestSeriesEpisodeTitles(seriesName string, info map[string]i
 	}
 	if strings.TrimSpace(seriesName) == "" {
 		if im, ok := info["info"].(map[string]interface{}); ok {
-			seriesName = fmt.Sprintf("%v", firstNonEmpty(im["name"], im["title"]))
+			seriesName = catalogString(firstNonEmpty(im["name"], im["title"]))
 		}
 	}
 	seriesName = strings.TrimSpace(seriesName)
-	if seriesName == "" || seriesName == "<nil>" {
+	if seriesName == "" {
 		return 0
 	}
 	bySeason, ok := info["episodes"].(map[string]interface{})
@@ -120,8 +120,8 @@ func (c *Config) harvestSeriesEpisodeTitles(seriesName string, info map[string]i
 			if !ok {
 				continue
 			}
-			id := normalizeStreamID(fmt.Sprintf("%v", firstNonEmpty(em["id"], em["stream_id"])))
-			if id == "" || id == "<nil>" {
+			id := normalizeStreamID(catalogString(firstNonEmpty(em["id"], em["stream_id"])))
+			if id == "" {
 				continue
 			}
 			season := toInt(em["season"])

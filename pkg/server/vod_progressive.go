@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lucasduport/stream-share/pkg/provider"
 	"github.com/lucasduport/stream-share/pkg/utils"
 )
 
@@ -127,6 +128,10 @@ type vodDownload struct {
 	// foreground for provider-slot arbitration.
 	readers      int
 	lastReaderAt time.Time
+	// shareReaders: how many of readers watch through a share link, and
+	// whether the last one to leave did (see class).
+	shareReaders    int
+	lastReaderShare bool
 	// left: the viewer switched to another stream, so no grace once the
 	// readers are gone (cleared by the next reader).
 	left bool
@@ -147,29 +152,49 @@ func newVODDownload(dest string) *vodDownload {
 // the provider connection in between.
 var vodReaderGrace = 5 * time.Second
 
-// addReader and removeReader track the requests served from the download.
-func (d *vodDownload) addReader() {
+// addReader and removeReader track the requests served from the download;
+// share is set for a request through a share link.
+func (d *vodDownload) addReader(share bool) {
 	d.mu.Lock()
 	d.readers++
+	if share {
+		d.shareReaders++
+	}
 	d.left = false
 	d.mu.Unlock()
 }
 
-func (d *vodDownload) removeReader() {
+func (d *vodDownload) removeReader(share bool) {
 	d.mu.Lock()
 	d.readers--
+	if share {
+		d.shareReaders--
+	}
 	d.lastReaderAt = time.Now()
+	d.lastReaderShare = share
 	d.mu.Unlock()
 }
 
-// foreground reports whether someone is watching through this download (see
-// vodReaderGrace). Downloads nobody watches (an item the viewer left, an
-// explicit /cache request) are in the background and give way to what is
-// watched when the provider's connections are all in use.
-func (d *vodDownload) foreground() bool {
+// class is the download's provider-slot priority (see vodReaderGrace):
+// Foreground while the household watches through it, Share while only share
+// link guests do, Background when nobody does (an item the viewer left, an
+// explicit /cache request), giving way to what is watched when the provider's
+// connections are all in use.
+func (d *vodDownload) class() provider.Class {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.readers > 0 || (!d.left && !d.lastReaderAt.IsZero() && time.Since(d.lastReaderAt) < vodReaderGrace)
+	switch {
+	case d.readers > d.shareReaders:
+		return provider.Foreground
+	case d.shareReaders > 0:
+		return provider.Share
+	case !d.left && !d.lastReaderAt.IsZero() && time.Since(d.lastReaderAt) < vodReaderGrace:
+		if d.lastReaderShare {
+			return provider.Share
+		}
+		return provider.Foreground
+	}
+	return provider.Background
 }
 
 // viewerLeft ends the grace: the viewer switched to another stream.
@@ -457,11 +482,11 @@ func (d *vodDownload) openForRead() (*os.File, error) {
 
 // serveVODDownload answers a request for a movie or episode from its cache
 // download, while it runs. filename and asAttachment are as for
-// serveLocalFileRange.
-func (c *Config) serveVODDownload(ctx *gin.Context, dl *vodDownload, label, filename string, asAttachment bool) {
+// serveLocalFileRange; share is set for a share link guest.
+func (c *Config) serveVODDownload(ctx *gin.Context, dl *vodDownload, label, filename string, asAttachment, share bool) {
 	reqCtx := ctx.Request.Context()
-	dl.addReader()
-	defer dl.removeReader()
+	dl.addReader(share)
+	defer dl.removeReader(share)
 	contentType := contentTypeForPath(dl.dest)
 
 	// Wait for the provider's answer, which carries the total size.

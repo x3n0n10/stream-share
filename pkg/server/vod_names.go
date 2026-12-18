@@ -353,9 +353,9 @@ func (c *Config) fetchSeriesList(cli *xtreamapi.Client) ([]seriesListEntry, erro
 		if !ok {
 			continue
 		}
-		id := fmt.Sprintf("%v", m["series_id"])
-		name := fmt.Sprintf("%v", m["name"])
-		if id == "" || id == "<nil>" || name == "" {
+		id := catalogString(m["series_id"])
+		name := catalogString(m["name"])
+		if id == "" || name == "" {
 			continue
 		}
 		list = append(list, seriesListEntry{ID: id, Name: name})
@@ -476,11 +476,11 @@ func (c *Config) indexSeriesInfoEpisodes(infoResp interface{}, s seriesListEntry
 			if !ok {
 				continue
 			}
-			epID := fmt.Sprintf("%v", firstNonEmpty(em["id"], em["stream_id"]))
-			if epID == "" || epID == "<nil>" {
+			epID := catalogString(firstNonEmpty(em["id"], em["stream_id"]))
+			if epID == "" {
 				continue
 			}
-			epTitle := strings.TrimSpace(fmt.Sprintf("%v", em["title"]))
+			epTitle := strings.TrimSpace(catalogString(em["title"]))
 			if epTitle == "" {
 				continue
 			}

@@ -313,14 +313,15 @@ func TestSearchStreamNamesRespectsLimit(t *testing.T) {
 	}
 }
 
-// TestSearchStreamNamesDedupesAcrossSources: the same stream_id can be
-// indexed from more than one source (api and m3u both run their own
-// harvest). A search must not show the same channel twice, and must prefer
-// the api-sourced row — the one with a category, since only the api harvest
-// resolves one.
-func TestSearchStreamNamesDedupesAcrossSources(t *testing.T) {
+// TestSearchStreamNamesOnlyLiveChannels: m3u rows include movies and
+// episodes and vod rows are VOD titles, so only api (get_live_streams) rows
+// may be offered as a health-check probe channel.
+func TestSearchStreamNamesOnlyLiveChannels(t *testing.T) {
 	m := testDB(t)
-	if err := m.UpsertStreamNames(map[string]string{"1": "BBC One (m3u)"}, nil, nil, "m3u"); err != nil {
+	if err := m.UpsertStreamNames(map[string]string{"1": "BBC One (m3u)", "5": "BBC Movie"}, nil, nil, "m3u"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpsertStreamNames(map[string]string{"6": "BBC Documentary"}, nil, nil, "vod"); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.UpsertStreamNames(
@@ -333,10 +334,7 @@ func TestSearchStreamNamesDedupesAcrossSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 1 {
-		t.Fatalf("got %d results, want 1 (deduped): %+v", len(results), results)
-	}
-	if results[0].Name != "BBC One" || results[0].Category != "UK" {
-		t.Fatalf("got %+v, want the api-sourced row (name=%q category=%q)", results[0], "BBC One", "UK")
+	if len(results) != 1 || results[0].Name != "BBC One" || results[0].Category != "UK" {
+		t.Fatalf("got %+v, want only the live api row BBC One (UK)", results)
 	}
 }

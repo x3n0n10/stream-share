@@ -179,11 +179,9 @@ func stripStreamIDExtension(id string) string {
 }
 
 // SearchStreamNames returns up to limit channels whose name matches query
-// (case-insensitive substring) or whose stream_id starts with it. The same
-// stream_id can be indexed from more than one source (api and m3u both run
-// their own harvest); a match is deduplicated to one row, preferring api
-// (the only source with a resolved category) over m3u over anything else —
-// same preference order as "API is authoritative" elsewhere in this file.
+// (case-insensitive substring) or whose stream_id starts with it. Only live
+// channels are searched: the api source is harvested from get_live_streams,
+// while m3u rows also hold movies and episodes and vod rows are VOD titles.
 //
 // An empty query or an uninitialized database return no rows rather than an
 // error: this backs a type-to-search picker in a wizard step that must never
@@ -205,12 +203,10 @@ func (m *DBManager) SearchStreamNames(query string, limit int) ([]types.ChannelM
 	// at 40k rows, fine at today's scale. Add a trigram index (pg_trgm) on
 	// name if stream_names grows past roughly 10x that.
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT stream_id, name, category FROM (
-			SELECT DISTINCT ON (stream_id) stream_id, name, category
-			FROM stream_names
-			WHERE name ILIKE '%' || $1 || '%' ESCAPE '\' OR stream_id LIKE $2 || '%' ESCAPE '\'
-			ORDER BY stream_id, CASE source WHEN 'api' THEN 0 WHEN 'm3u' THEN 1 ELSE 2 END
-		) deduped
+		SELECT stream_id, name, category
+		FROM stream_names
+		WHERE source = 'api'
+		  AND (name ILIKE '%' || $1 || '%' ESCAPE '\' OR stream_id LIKE $2 || '%' ESCAPE '\')
 		ORDER BY name
 		LIMIT $3`,
 		nameQuery, idQuery, limit,

@@ -43,9 +43,9 @@ func (c *Config) routes(r *gin.RouterGroup) {
 	if c.XtreamBaseURL != "" {
 		c.xtreamRoutes(r)
 		if c.xtreamServesM3U() {
-			r.GET("/"+c.M3UFileName, c.authenticate, c.xtreamGetAuto)
+			r.GET("/"+c.M3UFileName, c.failLimitAuth(), c.authenticate, c.xtreamGetAuto)
 			// XXX Private need: for external Android app
-			r.POST("/"+c.M3UFileName, c.authenticate, c.xtreamGetAuto)
+			r.POST("/"+c.M3UFileName, c.failLimitAuth(), c.authenticate, c.xtreamGetAuto)
 
 			return
 		}
@@ -74,12 +74,12 @@ func (c *Config) xtreamRoutes(r *gin.RouterGroup) {
 	if c.XtreamGenerateApiGet {
 		getphp = c.xtreamApiGet
 	}
-	r.GET("/get.php", c.authenticate, getphp)
-	r.POST("/get.php", c.authenticate, getphp)
-	r.GET("/apiget", c.authenticate, c.xtreamApiGet)
-	r.GET("/player_api.php", c.authenticate, c.xtreamPlayerAPIGET)
-	r.POST("/player_api.php", c.appAuthenticate, c.xtreamPlayerAPIPOST)
-	r.GET("/xmltv.php", c.authenticate, c.xtreamXMLTV)
+	r.GET("/get.php", c.failLimitAuth(), c.authenticate, getphp)
+	r.POST("/get.php", c.failLimitAuth(), c.authenticate, getphp)
+	r.GET("/apiget", c.failLimitAuth(), c.authenticate, c.xtreamApiGet)
+	r.GET("/player_api.php", c.failLimitAuth(), c.authenticate, c.xtreamPlayerAPIGET)
+	r.POST("/player_api.php", c.failLimitAuth(), c.appAuthenticate, c.xtreamPlayerAPIPOST)
+	r.GET("/xmltv.php", c.failLimitAuth(), c.authenticate, c.xtreamXMLTV)
 	// These direct stream routes have no c.authenticate middleware: gin's own
 	// path matching against the literal XtreamUser/XtreamPassword segments IS
 	// the auth check (a request that doesn't have the right credentials in
@@ -99,9 +99,9 @@ func (c *Config) xtreamRoutes(r *gin.RouterGroup) {
 
 // m3uRoutes exposes a proxified, credential-rewritten M3U and its track endpoints.
 func (c *Config) m3uRoutes(r *gin.RouterGroup) {
-	r.GET("/"+c.M3UFileName, c.authenticate, c.getM3U)
+	r.GET("/"+c.M3UFileName, c.failLimitAuth(), c.authenticate, c.getM3U)
 	// XXX Private need: for external Android app
-	r.POST("/"+c.M3UFileName, c.authenticate, c.getM3U)
+	r.POST("/"+c.M3UFileName, c.failLimitAuth(), c.authenticate, c.getM3U)
 
 	if len(c.playlist.Tracks) == 0 {
 		return
@@ -146,22 +146,22 @@ func (c *Config) addProxyCredentialRoutes(router gin.IRoutes) {
 	utils.InfoLog("[stream-share] Setting up direct stream routes with proxy credentials")
 
 	// Root level (generic)
-	router.GET("/:username/:password/:id", c.authWithPathCredentials(), c.xtreamStreamHandler)
+	router.GET("/:username/:password/:id", c.failLimitAuth(), c.authWithPathCredentials(), c.xtreamStreamHandler)
 
 	// Live
-	router.GET("/live/:username/:password/:id", c.authWithPathCredentials(), c.xtreamStreamLive)
+	router.GET("/live/:username/:password/:id", c.failLimitAuth(), c.authWithPathCredentials(), c.xtreamStreamLive)
 
 	// Movie
-	router.GET("/movie/:username/:password/:id", c.authWithPathCredentials(), c.xtreamStreamMovie)
+	router.GET("/movie/:username/:password/:id", c.failLimitAuth(), c.authWithPathCredentials(), c.xtreamStreamMovie)
 
 	// Series
-	router.GET("/series/:username/:password/:id", c.authWithPathCredentials(), c.xtreamStreamSeries)
+	router.GET("/series/:username/:password/:id", c.failLimitAuth(), c.authWithPathCredentials(), c.xtreamStreamSeries)
 
 	// Timeshift — routed through xtreamStreamTimeshift which handles local catchup
-	router.GET("/timeshift/:username/:password/:duration/:start/:id", c.authWithPathCredentials(), c.xtreamStreamTimeshift)
+	router.GET("/timeshift/:username/:password/:duration/:start/:id", c.failLimitAuth(), c.authWithPathCredentials(), c.xtreamStreamTimeshift)
 
 	// Query-style catchup templates (/streaming/timeshift.php?username=..&stream=..)
-	router.GET("/streaming/timeshift.php", c.timeshiftQueryParams, c.authWithPathCredentials(), c.xtreamStreamTimeshift)
+	router.GET("/streaming/timeshift.php", c.failLimitAuth(), c.timeshiftQueryParams, c.authWithPathCredentials(), c.xtreamStreamTimeshift)
 
 	utils.InfoLog("[stream-share] Routes initialized with direct stream URL support")
 }

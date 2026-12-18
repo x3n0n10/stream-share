@@ -28,7 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
 	"github.com/jamesnetherton/m3u"
 	"github.com/lucasduport/stream-share/pkg/catchup"
 	"github.com/lucasduport/stream-share/pkg/config"
@@ -41,7 +41,6 @@ import (
 	"github.com/lucasduport/stream-share/pkg/utils"
 	xtreamapi "github.com/lucasduport/stream-share/pkg/xtream"
 
-	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
@@ -113,10 +112,18 @@ type Config struct {
 	// catalogFilter is the compiled catalogue filter; nil keeps everything, and
 	// every filtering path checks for nil first so it costs nothing when unset.
 	catalogFilter *filter.Set
+
+	// failures rate-limits failed credential checks (see auth_limiter.go).
+	failures     *failureLimiter
+	failuresOnce sync.Once
 }
 
 // NewServer initializes a new server configuration with all necessary components.
 func NewServer(config *config.ProxyConfig) (*Config, error) {
+	// Fail closed on auth configuration before any initialization (see config.ValidateAuth).
+	if err := config.ValidateAuth(); err != nil {
+		return nil, err
+	}
 	utils.RegisterSecrets(config.XtreamUser.String(), config.XtreamPassword.String(), config.User.String(), config.Password.String(), config.FailoverKey)
 	config.CatalogStorage = parseCatalogStorage(config.CatalogStorage)
 	applyCatalogMemoryLimit(config.CatalogStorage)
@@ -457,7 +464,7 @@ func (c *Config) Serve() error {
 	}
 
 	if err := c.playlistInitialization(); err != nil {
-		utils.ErrorLog("Playlist initialization failed: %v", err)
+		utils.ErrorLog("Playlist initialization failed: %s", utils.ErrForLog(err))
 		return err
 	}
 
@@ -528,14 +535,14 @@ func (c *Config) Serve() error {
 	}
 
 	// Startup is complete; mark the service ready so /healthz returns 200 (and the
-	// container reports healthy) from here on. router.Run below starts accepting
+	// container reports healthy) from here on. the HTTP server below starts accepting
 	// connections, so any request that reaches /healthz is necessarily past this
 	// point.
 	atomic.StoreInt32(&c.ready, 1)
 
 	// Add a message to indicate the server is ready
 	utils.InfoLog("[stream-share] Server is ready and listening on :%d", c.HostConfig.Port)
-	return router.Run(fmt.Sprintf(":%d", c.HostConfig.Port))
+	return newHTTPServer(fmt.Sprintf(":%d", c.HostConfig.Port), router).ListenAndServe()
 }
 
 // newRouter builds the HTTP router: middleware, internal API and every route.
@@ -550,13 +557,20 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	if os.Getenv(gin.EnvGinMode) == "" {
 		gin.SetMode(gin.ReleaseMode)
 	}
+	// Disable gin's debug route printing unconditionally: the Xtream stream
+	// routes embed the provider's username and password in their patterns
+	// (routes.go), so even in debug mode gin must not print them at startup.
+	// A no-op (non-nil) function is required: setting DebugPrintRouteFunc to
+	// nil makes gin fall back to its default printer, which still leaks.
+	// Intentional tradeoff: route-debug output is lost entirely.
+	gin.DebugPrintRouteFunc = func(httpMethod, absolutePath, handlerName string, nuHandlers int) {}
 	router := gin.New()
 	if err := c.applyTrustedProxies(router); err != nil {
 		return nil, fmt.Errorf("invalid trusted proxy list: %w", err)
 	}
 	router.Use(c.quietRequestLogger())
 	router.Use(gin.Recovery())
-	router.Use(cors.Default())
+	router.Use(c.corsMiddleware())
 	utils.InfoLog("Setting up routes and internal API...")
 
 	// Setup API routes for Discord bot and other internal tools
@@ -573,12 +587,12 @@ func (c *Config) newRouter() (*gin.Engine, error) {
 	}
 
 	// Add temporary link download route
-	router.GET("/download/:token", c.handleTemporaryLink)
+	router.GET("/download/:token", c.failLimit("token", false), c.handleTemporaryLink)
 
 	// Live share links: the token is the credential (see live_shares.go).
-	router.GET("/share/:token", c.handleSharePlaylist)
-	router.GET("/share/:token/live.ts", c.handleShareStream)
-	router.GET("/share/:token/vod", c.handleShareVOD)
+	router.GET("/share/:token", c.failLimit("token", false), c.handleSharePlaylist)
+	router.GET("/share/:token/live.ts", c.failLimit("token", false), c.handleShareStream)
+	router.GET("/share/:token/vod", c.failLimit("token", false), c.handleShareVOD)
 	if c.FailoverKey != "" {
 		router.GET("/api/failover/live", c.handleFailoverLive)
 	}
@@ -666,7 +680,7 @@ func (c *Config) refreshAPIChannelIndex() {
 	// keep getting) the last good catalogue.
 	e, stale, err := fetchCatalogEntry(c.catalogKey("get_live_streams"), true, c.catalogFetcher("get_live_streams", nil))
 	if err != nil || stale {
-		utils.WarnLog("stream_names refresh: get_live_streams failed: %v", err)
+		utils.WarnLog("stream_names refresh: get_live_streams failed: %s", utils.ErrForLog(err))
 		return
 	}
 	if n := c.harvestChannelNames(e.data); n > 0 {

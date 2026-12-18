@@ -60,7 +60,7 @@ func (c *Config) searchVOD(ctx *gin.Context) {
 
 	results, err := c.searchXtreamVOD(req.Query)
 	if err != nil {
-		utils.ErrorLog("API: VOD search failed: %v", err)
+		utils.ErrorLog("API: VOD search failed: %s", utils.ErrForLog(err))
 		ctx.JSON(http.StatusInternalServerError, types.APIResponse{
 			Success: false,
 			Error:   "Failed to search VOD: " + err.Error(),
@@ -318,7 +318,7 @@ func (c *Config) createVODDownload(ctx *gin.Context) {
 	// Generate a temporary download token
 	token, err := c.sessionManager.GenerateTemporaryLink(req.Username, req.StreamID, req.Title, vodURL)
 	if err != nil {
-		utils.ErrorLog("API: Failed to generate temporary link: %v", err)
+		utils.ErrorLog("API: Failed to generate temporary link: %s", utils.ErrForLog(err))
 		ctx.JSON(http.StatusInternalServerError, types.APIResponse{
 			Success: false,
 			Error:   "Failed to generate download link: " + err.Error(),
@@ -444,7 +444,7 @@ func (c *Config) startCache(ctx *gin.Context) {
 		// Off the request path, so a cold catalogue is worth waiting for: it
 		// gives the real extension instead of a guessed default.
 		if _, err := c.waitVODM3UCache(); err != nil {
-			utils.DebugLog("Cache: VOD M3U unavailable for %s, using defaults: %v", idOnly, err)
+			utils.DebugLog("Cache: VOD M3U unavailable for %s, using defaults: %s", idOnly, utils.ErrForLog(err))
 		}
 		upstream, filename, _ := c.resolveVODTarget(basePath, "", req.StreamID, true)
 		if c.db != nil {
@@ -602,9 +602,11 @@ func (c *Config) handleTemporaryLink(ctx *gin.Context) {
 	tempLink, err := c.sessionManager.GetTemporaryLink(token)
 	if err != nil {
 		utils.DebugLog("Temporary link not found: %v", err)
+		markAuthResult(ctx, false)
 		ctx.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	markAuthResult(ctx, true) // validated; later cache/upstream outcomes are not guesses
 
 	targetURL, err := url.Parse(tempLink.URL)
 	if err != nil {

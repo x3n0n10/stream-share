@@ -54,36 +54,56 @@ func (c *Config) quietRequestLogger() gin.HandlerFunc {
 	}
 }
 
-// redactRequestURI renders a request path and query for logging with every
-// credential masked: the username/password query parameters, path segments the
-// matched route declares as :password (stream routes carry a viewer's own
-// credentials as /live/<user>/<pass>/<id>, LDAP ones included), and any segment
-// equal to the proxy's or the provider's username or password. route is the
-// matched route pattern (ctx.FullPath()), empty when nothing matched.
+// redactRequestURI renders a URL for logging with every credential masked:
+// query credentials (utils.MaskQuery), segments the route declares as
+// :username/:password/:token, and any segment matching the configured
+// credentials — whole, per "/" component (credentials may contain raw or
+// escaped separators), or unescaped. Over-masking beats leaking. route is
+// the matched pattern (ctx.FullPath()); "" keeps scheme/host, masks userinfo.
 func (c *Config) redactRequestURI(u *url.URL, route string) string {
 	secrets := map[string]bool{}
-	for _, s := range []string{c.User.String(), c.Password.String(), c.XtreamUser.String(), c.XtreamPassword.String()} {
-		if s != "" {
-			secrets[s] = true
+	var credentials []string
+	if p := c.ProxyConfig; p != nil {
+		credentials = []string{p.User.String(), p.Password.String(), p.XtreamUser.String(), p.XtreamPassword.String()}
+	}
+	for _, s := range credentials {
+		if s == "" {
+			continue
+		}
+		forms := []string{s}
+		if d, err := url.PathUnescape(s); err == nil && d != s {
+			forms = append(forms, d)
+		}
+		for _, f := range forms {
+			secrets[f] = true
+			for _, part := range strings.Split(f, "/") {
+				if part != "" {
+					secrets[part] = true
+				}
+			}
 		}
 	}
 	segs := strings.Split(u.Path, "/")
 	routeSegs := strings.Split(route, "/")
 	for i, seg := range segs {
-		// :token segments are credentials too (share and download links).
-		if secrets[seg] || (i < len(routeSegs) && (routeSegs[i] == ":password" || routeSegs[i] == ":token")) {
+		if secrets[seg] || (i < len(routeSegs) && (routeSegs[i] == ":username" || routeSegs[i] == ":password" || routeSegs[i] == ":token")) {
 			segs[i] = "***"
 		}
 	}
 	out := strings.Join(segs, "/")
+	if u.Host != "" {
+		host := u.Host
+		if u.User != nil {
+			host = "***@" + host
+		}
+		scheme := u.Scheme
+		if scheme == "" {
+			scheme = "http"
+		}
+		out = scheme + "://" + host + out
+	}
 	if u.RawQuery == "" {
 		return out
 	}
-	q := u.Query()
-	for _, k := range []string{"username", "password"} {
-		if q.Has(k) {
-			q.Set(k, "***")
-		}
-	}
-	return out + "?" + q.Encode()
+	return out + "?" + utils.MaskQuery(u.RawQuery)
 }

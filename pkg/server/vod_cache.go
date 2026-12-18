@@ -184,7 +184,7 @@ func (c *Config) fetchToFile(ctx context.Context, dl *vodDownload, upstream, des
 		resp, doErr := vodCacheClient.Do(req)
 		if doErr != nil {
 			cancelAttempt()
-			utils.WarnLog("Cache: upstream error (attempt %d): %v", attempt, doErr)
+			utils.WarnLog("Cache: upstream error (attempt %d): %s", attempt, utils.ErrForLog(doErr))
 			attempt++
 			retrying = true
 			continue

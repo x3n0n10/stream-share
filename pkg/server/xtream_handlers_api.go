@@ -26,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -137,7 +136,7 @@ func (c *Config) startGetPHPRefresh(cacheKey, rawURL string, hasCopy bool) *getP
 			utils.DebugLog("Cached stream-rewritten Xtream M3U at %s (%d tracks)", dest, tracks)
 			c.shareGetPHPAsVODM3U(rawURL, dest)
 		} else {
-			utils.WarnLog("get.php refresh failed: %v", err)
+			utils.WarnLog("get.php refresh failed: %s", utils.ErrForLog(err))
 		}
 		getPHPMu.Lock()
 		delete(getPHPInFlight, cacheKey)
@@ -164,7 +163,7 @@ func (c *Config) startGetPHPRefresh(cacheKey, rawURL string, hasCopy bool) *getP
 // file atomically when complete. Only a player with nothing cached at all
 // waits for the download, and it stops waiting when it disconnects.
 func (c *Config) xtreamGet(ctx *gin.Context) {
-	utils.DebugLog("Xtream backend request: user=%s, baseURL=%s", c.XtreamUser.String(), c.XtreamBaseURL)
+	utils.DebugLog("Xtream backend request: user=%s, baseURL=%s", utils.MaskString(c.XtreamUser.String()), c.XtreamBaseURL)
 
 	upstreamQ := url.Values{}
 	upstreamQ.Set("username", c.XtreamUser.String())
@@ -501,7 +500,12 @@ func categorySlice(s catalogStore, categoryID string) ([]interface{}, error) {
 }
 
 func (c *Config) xtreamPlayerAPIGET(ctx *gin.Context) {
-	c.xtreamPlayerAPI(ctx, ctx.Request.URL.Query())
+	q, err := boundedQuery(ctx.Request)
+	if err != nil {
+		abortParseError(ctx, err)
+		return
+	}
+	c.xtreamPlayerAPI(ctx, q)
 }
 
 // harvestChannelNames extracts stream_id → name pairs, EPG channel IDs, and
@@ -548,7 +552,7 @@ func (c *Config) warmChannelNameIndex() {
 
 	resp, err := c.getCachedLiveStreamsCatalog()
 	if err != nil {
-		utils.WarnLog("Channel name warm-up: get_live_streams failed: %v", err)
+		utils.WarnLog("Channel name warm-up: get_live_streams failed: %s", utils.ErrForLog(err))
 		return
 	}
 	if n := c.harvestChannelNames(resp); n > 0 {
@@ -622,14 +626,17 @@ func (c *Config) injectCatchupFlags(resp interface{}, whole bool) interface{} {
 }
 
 func (c *Config) xtreamPlayerAPIPOST(ctx *gin.Context) {
-	contents, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		_ = ctx.AbortWithError(http.StatusInternalServerError, utils.PrintErrorAndReturn(err))
-		return
+	// appAuthenticate already read and parsed the body within bounds; reuse
+	// those values instead of reading the consumed body again. The fallback
+	// keeps this handler correct when it runs without appAuthenticate.
+	if v, exists := ctx.Get(playerAPIFormKey); exists {
+		if q, ok := v.(url.Values); ok {
+			c.xtreamPlayerAPI(ctx, q)
+			return
+		}
 	}
-	q, err := url.ParseQuery(string(contents))
-	if err != nil {
-		_ = ctx.AbortWithError(http.StatusInternalServerError, utils.PrintErrorAndReturn(err))
+	q, ok := playerAPIBody(ctx)
+	if !ok {
 		return
 	}
 	c.xtreamPlayerAPI(ctx, q)

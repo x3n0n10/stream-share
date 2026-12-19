@@ -26,6 +26,15 @@ import (
 const (
 	cardNameWidth = 32
 	cardNameLines = 2
+
+	// Logo tile: a light square behind the logo so dark/transparent logos stay
+	// readable on the dark card. The logo fits cardLogoMax, plus padding each side.
+	cardTileColor  = 0xD0D0D0
+	cardTilePad    = 24
+	cardLogoMax    = 360
+	cardTileMax    = cardLogoMax + 2*cardTilePad // 408
+	cardPicTop     = 70                          // tile top, normal layout
+	cardPicTopFlip = 250                         // tile top, flipped layout
 )
 
 // Card is a 1280x720 still shown for an audio-only (radio) stream.
@@ -59,16 +68,23 @@ func (g *Generator) CardImage(c Card) (string, error) {
 // cardFilter builds the filter_complex graph. The name is sanitized here, the
 // only place it becomes filter syntax (sanitize is idempotent).
 func cardFilter(name string, hasLogo, flipped bool) string {
-	picY, iconY, nameY := 120, 200, 520
+	// picY is the tile's top (tile is at most cardTileMax tall).
+	picY, iconY, nameY := cardPicTop, 200, 520
 	if flipped {
-		picY, iconY, nameY = 240, 360, 60
+		picY, iconY, nameY = cardPicTopFlip, 360, 60
 	}
 	font := fontFile()
 
 	var parts []string
 	if hasLogo {
+		// Logo on a light tile so dark/transparent logos stay readable: fill a copy
+		// of the scaled logo with the tile colour, pad it, then composite the logo
+		// (alpha-aware) on top so transparent pixels show the tile.
 		parts = append(parts, fmt.Sprintf(
-			"[1]scale=360:360:force_original_aspect_ratio=decrease[l];[0][l]overlay=(W-w)/2:%d", picY))
+			"[1]scale=%[1]d:%[1]d:force_original_aspect_ratio=decrease,format=rgba,split[a][b];"+
+				"[a]lutrgb=r=%[2]d:g=%[2]d:b=%[2]d:a=255,pad=iw+%[3]d:ih+%[3]d:%[4]d:%[4]d:color=0x%06[5]X[t];"+
+				"[t][b]overlay=%[4]d:%[4]d:format=auto[tile];[0][tile]overlay=(W-w)/2:%[6]d",
+			cardLogoMax, cardTileColor&0xFF, 2*cardTilePad, cardTilePad, cardTileColor, picY))
 	} else {
 		parts = append(parts, fmt.Sprintf(
 			"[0]drawtext=fontfile=%s:text='((•))':fontcolor=0x888888:fontsize=160:x=(w-text_w)/2:y=%d", font, iconY))

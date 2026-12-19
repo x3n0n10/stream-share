@@ -19,6 +19,7 @@ package slate
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	pngenc "image/png"
 	"os"
@@ -64,6 +65,11 @@ func TestCardFilterIconXorLogo(t *testing.T) {
 	if !strings.Contains(no, "((•))") || strings.Contains(no, "overlay") {
 		t.Fatalf("no-logo filter wrong: %s", no)
 	}
+	tileColor := fmt.Sprintf("0x%06X", cardTileColor)
+	pad := fmt.Sprintf("pad=iw+%d:ih+%d:%d:%d", 2*cardTilePad, 2*cardTilePad, cardTilePad, cardTilePad)
+	if strings.Contains(no, tileColor) || !strings.Contains(yes, tileColor) || !strings.Contains(yes, pad) {
+		t.Fatalf("tile only expected with a logo: %s / %s", no, yes)
+	}
 	if strings.Contains(yes, "((•))") || !strings.Contains(yes, "overlay") {
 		t.Fatalf("logo filter wrong: %s", yes)
 	}
@@ -71,10 +77,10 @@ func TestCardFilterIconXorLogo(t *testing.T) {
 
 func TestCardFilterFlipped(t *testing.T) {
 	n, f := nameYs(t, cardFilter("X", true, false)), nameYs(t, cardFilter("X", true, true))
-	if len(n) != 1 || len(f) != 1 || f[0] >= 120+360 || n[0] <= 120+360 {
+	if len(n) != 1 || len(f) != 1 || f[0] >= cardPicTopFlip || n[0] < cardPicTop+cardTileMax {
 		t.Fatalf("name y normal=%v flipped=%v", n, f)
 	}
-	if !strings.Contains(cardFilter("X", true, true), "overlay=(W-w)/2:240") {
+	if !strings.Contains(cardFilter("X", true, true), fmt.Sprintf("overlay=(W-w)/2:%d", cardPicTopFlip)) {
 		t.Fatal("flipped picture not below name")
 	}
 }

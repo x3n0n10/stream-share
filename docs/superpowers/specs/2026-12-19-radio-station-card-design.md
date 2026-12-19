@@ -135,6 +135,8 @@ Eligibility and the on/off check follow the existing `slateEligible` /
   icon card; when the lookup finds a logo, switch to the logo card (owner's
   choice: no restart needed).
 - Layout: logo centred in the upper part, scaled to fit, station name below.
+  Against burn-in (owner's request), logo and name swap places every 5
+  minutes: a second card version per picture, switched like the logo switch.
   The generic icon is drawn with drawtext in the slate font (no image asset).
 - Station name comes from the catalog; provider prefixes like `NL|` / `NL `
   are stripped for display and lookup.

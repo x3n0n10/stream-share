@@ -266,3 +266,18 @@ func TestFactoryNilWhenUnavailable(t *testing.T) {
 type unavailable struct{ fakeCards }
 
 func (*unavailable) Available() bool { return false }
+
+func TestInfoLookedUpLazilyOnce(t *testing.T) {
+	fakeFFmpeg(t, `exec cat >/dev/null`)
+	var calls atomic.Int32
+	tr, _, _, _ := newRadio(t, func(id string) Info { calls.Add(1); return radioInfo(id) })
+	if calls.Load() != 0 {
+		t.Fatal("factory looked up info (it runs under the session lock)")
+	}
+	for range 3 {
+		tr.Write([]byte("x"))
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("info looked up %d times, want 1", n)
+	}
+}

@@ -33,6 +33,8 @@ func waitDone(t *testing.T, f *Finder, key string) {
 		e, ok := f.cache[key]
 		f.mu.Unlock()
 		if ok && (e.Path != "" || e.MissUntil > 0) {
+			f.writeMu.Lock() // record holds writeMu until the cache file is written
+			defer f.writeMu.Unlock()
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -68,7 +70,7 @@ func TestLogoProviderFirst(t *testing.T) {
 	var apiHits atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { apiHits.Add(1) }))
 	defer api.Close()
-	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(pngBytes(t, 10, 10)) }))
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(pngBytes(t, 10, 10)) }))
 	defer prov.Close()
 	f := New(t.TempDir(), prov.Client(), api.URL)
 	ch := found(f, "k", "Radio Example", prov.URL+"/logo.png")
@@ -95,9 +97,9 @@ func TestLogoRadioBrowserFallback(t *testing.T) {
 			if r.Header.Get("User-Agent") != "stream-share" || r.URL.Query().Get("name") != "Radio Example" || r.URL.Query().Get("countrycode") != "NL" {
 				t.Errorf("bad request %s ua=%q", r.URL, r.Header.Get("User-Agent"))
 			}
-			fmt.Fprintf(w, `[{"name":"Other","favicon":"%s/o.png","votes":99},{"name":"Radio Example","favicon":"%s/fav.png","votes":10}]`, srv.URL, srv.URL)
+			_, _ = fmt.Fprintf(w, `[{"name":"Other","favicon":"%s/o.png","votes":99},{"name":"Radio Example","favicon":"%s/fav.png","votes":10}]`, srv.URL, srv.URL)
 		case r.URL.Path == "/fav.png":
-			w.Write(pngBytes(t, 10, 10))
+			_, _ = w.Write(pngBytes(t, 10, 10))
 		default:
 			http.NotFound(w, r)
 		}
@@ -123,7 +125,7 @@ func TestLogoRadioBrowserFallback(t *testing.T) {
 
 func TestLogoMissCached(t *testing.T) {
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.Write([]byte("[]")) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); _, _ = w.Write([]byte("[]")) }))
 	defer srv.Close()
 	f := New(t.TempDir(), srv.Client(), srv.URL)
 	f.Logo("k", "Radio Example", "", func(string) { t.Error("unexpected hit") })
@@ -141,7 +143,7 @@ func TestLogoRejectsBadImages(t *testing.T) {
 		"huge": pngBytes(t, 5000, 5000),
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
 			defer srv.Close()
 			f := New(t.TempDir(), srv.Client(), srv.URL+"/none") // API path 404s
 			f.Logo("k", "Radio Example", srv.URL+"/l.png", nil)
@@ -178,7 +180,7 @@ func newStub(t *testing.T, results func(q url.Values) []map[string]any) *stub {
 			s.mu.Lock()
 			s.favs = append(s.favs, r.URL.Query().Get("n"))
 			s.mu.Unlock()
-			w.Write(pngBytes(t, 10, 10))
+			_, _ = w.Write(pngBytes(t, 10, 10))
 			return
 		}
 		q := r.URL.Query()
@@ -189,7 +191,7 @@ func newStub(t *testing.T, results func(q url.Values) []map[string]any) *stub {
 		for _, m := range res {
 			m["favicon"] = s.srv.URL + "/fav.png?n=" + url.QueryEscape(m["name"].(string))
 		}
-		json.NewEncoder(w).Encode(res)
+		_ = json.NewEncoder(w).Encode(res)
 	}))
 	t.Cleanup(s.srv.Close)
 	return s

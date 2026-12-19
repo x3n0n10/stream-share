@@ -75,12 +75,8 @@ func Factory(cards Cards, logos Logos, info func(streamID string) Info) session.
 		if streamType != "live" || !cards.Available() {
 			return nil
 		}
-		in := info(streamID)
-		name, _ := radiologo.CleanName(in.Name)
-		if name == "" {
-			name = in.Name
-		}
-		return &transform{cards: cards, logos: logos, id: streamID, info: in, name: name,
+		// info is resolved on the first Write: the factory runs under the session lock.
+		return &transform{cards: cards, logos: logos, id: streamID, lookup: info,
 			emit: emit, probe: new(tsutil.PMTProbe), queue: make(chan []byte, queueLen), stop: make(chan struct{})}
 	}
 }
@@ -89,6 +85,7 @@ type transform struct {
 	cards      Cards
 	logos      Logos
 	id, name   string
+	lookup     func(string) Info // nil once info is resolved
 	info       Info
 	emit       func([]byte)
 	queue      chan []byte
@@ -122,6 +119,13 @@ func (t *transform) Write(chunk []byte) bool {
 	defer t.mu.Unlock()
 	switch t.state {
 	case detecting:
+		if t.lookup != nil {
+			t.info = t.lookup(t.id)
+			t.lookup = nil
+			if t.name, _ = radiologo.CleanName(t.info.Name); t.name == "" {
+				t.name = t.info.Name
+			}
+		}
 		if t.info.Radio {
 			return t.startWith(chunk)
 		}
@@ -197,15 +201,15 @@ func (t *transform) start() (err error) {
 	if err != nil {
 		return err
 	}
-	defer pr.Close()
+	defer func() { _ = pr.Close() }()
 	cmd := command("ffmpeg", ffmpegArgs...) // name and logo never reach the args
 	cmd.ExtraFiles = []*os.File{pr}
 	var stdin io.WriteCloser
 	defer func() {
 		if err != nil {
-			pw.Close()
+			_ = pw.Close()
 			if stdin != nil {
-				stdin.Close()
+				_ = stdin.Close()
 			}
 		}
 	}()
@@ -229,7 +233,7 @@ func (t *transform) start() (err error) {
 
 func (t *transform) writeLoop(stdin io.WriteCloser) {
 	defer t.wg.Done()
-	defer stdin.Close()
+	defer func() { _ = stdin.Close() }()
 	for {
 		select {
 		case <-t.stop:
@@ -245,7 +249,7 @@ func (t *transform) writeLoop(stdin io.WriteCloser) {
 
 func (t *transform) pictureLoop(pw *os.File) {
 	defer t.wg.Done()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 	began, tick := time.Now(), time.NewTicker(frameInterval)
 	defer tick.Stop()
 	for {

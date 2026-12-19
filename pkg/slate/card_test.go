@@ -18,6 +18,9 @@
 package slate
 
 import (
+	"bytes"
+	"image"
+	pngenc "image/png"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,7 +71,7 @@ func TestCardFilterIconXorLogo(t *testing.T) {
 
 func TestCardFilterFlipped(t *testing.T) {
 	n, f := nameYs(t, cardFilter("X", true, false)), nameYs(t, cardFilter("X", true, true))
-	if len(n) != 1 || len(f) != 1 || !(f[0] < 120+360 && n[0] > 120+360) {
+	if len(n) != 1 || len(f) != 1 || f[0] >= 120+360 || n[0] <= 120+360 {
 		t.Fatalf("name y normal=%v flipped=%v", n, f)
 	}
 	if !strings.Contains(cardFilter("X", true, true), "overlay=(W-w)/2:240") {
@@ -85,12 +88,26 @@ func TestCardImageCachesByContent(t *testing.T) {
 	}
 	b, _ := g.CardImage(Card{Name: "Radio Ünï 1"})
 	c, _ := g.CardImage(Card{Name: "Radio Ünï 1", Flipped: true})
-	d, _ := g.CardImage(Card{Name: "Radio Ünï 1", LogoPath: "/nonexistent"})
+	logo := filepath.Join(t.TempDir(), "logo.png")
+	var png bytes.Buffer
+	if err := pngenc.Encode(&png, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logo, png.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := g.CardImage(Card{Name: "Radio Ünï 1", LogoPath: logo})
+	if err != nil {
+		t.Fatalf("logo card: %v", err)
+	}
+	if _, err := g.CardImage(Card{Name: "Radio Ünï 1", LogoPath: "/nonexistent"}); err == nil {
+		t.Fatal("missing logo rendered")
+	}
 	if a != b || a == c || a == d {
 		t.Fatalf("keys: %s %s %s %s", a, b, c, d)
 	}
-	if m, _ := filepath.Glob(filepath.Join(filepath.Dir(a), "card-*.jpg")); len(m) != 2 {
-		t.Fatalf("want 2 files (failed render must not leave one), got %v", m)
+	if m, _ := filepath.Glob(filepath.Join(filepath.Dir(a), "card-*.jpg")); len(m) != 3 {
+		t.Fatalf("want 3 files (failed render must not leave one), got %v", m)
 	}
 	if fi, err := os.Stat(a); err != nil || fi.Size() == 0 {
 		t.Fatal("empty card")

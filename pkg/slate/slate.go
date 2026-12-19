@@ -173,7 +173,7 @@ func (g *Generator) cached(key, ext string, render func(out string) error) (stri
 		_ = os.Remove(out)
 		return "", err
 	}
-	utils.DebugLog("Error slate: rendered %s", out)
+	utils.DebugLog("Slate: rendered %s", out)
 	return out, nil
 }
 

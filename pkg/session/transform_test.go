@@ -290,7 +290,7 @@ func TestTransformClosedWhenStreamStops(t *testing.T) {
 	if !waitUntil(3*time.Second, func() bool { return made[0].closed.Load() >= 1 }) {
 		t.Fatal("transform not closed when the stream stopped")
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Close is the pump's last deferred call, so the pump has exited: no later Close can come.
 	if n := made[0].closed.Load(); n != 1 {
 		t.Fatalf("Close calls = %d, want 1", n)
 	}

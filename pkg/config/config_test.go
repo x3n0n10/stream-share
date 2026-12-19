@@ -11,11 +11,11 @@ func TestApplyPassThroughOff(t *testing.T) {
 }
 
 func TestApplyPassThroughOn(t *testing.T) {
-	c := &ProxyConfig{PassThrough: true, CatchupEnabled: true, ErrorSlateEnabled: true,
+	c := &ProxyConfig{PassThrough: true, CatchupEnabled: true, ErrorSlateEnabled: true, RadioCardEnabled: true,
 		VODCacheEnabled: true, FailoverInstances: "a", FailoverKey: "k",
 		StreamTechProbeEnabled: true, DiscordBotToken: "t", ProviderMaxConnections: 2}
 	c.ApplyPassThrough()
-	if c.CatchupEnabled || c.ErrorSlateEnabled || c.VODCacheEnabled || c.FailoverInstances != "" ||
+	if c.CatchupEnabled || c.ErrorSlateEnabled || c.RadioCardEnabled || c.VODCacheEnabled || c.FailoverInstances != "" ||
 		c.FailoverKey != "" || c.StreamTechProbeEnabled || c.DiscordBotToken != "" || c.ProviderMaxConnections != -1 {
 		t.Fatalf("not all features off: %+v", c)
 	}

@@ -161,6 +161,9 @@ It supports:
 			ErrorSlateMessagesFile:    viper.GetString("error-slate-messages-file"),
 			SlateCacheStaleHours:      viper.GetInt("slate-cache-stale-hours"),
 
+			// Radio card
+			RadioCardEnabled: viper.GetBool("radio-card-enabled"),
+
 			// Session / stream timeouts
 			SessionTimeoutMinutes:        viper.GetInt("session-timeout-minutes"),
 			StreamTimeoutMinutes:         viper.GetInt("stream-timeout-minutes"),
@@ -322,6 +325,9 @@ func init() {
 	rootCmd.Flags().Bool("error-slate-enabled", true, "Show upstream errors as an on-screen slate instead of dropping the stream (requires ffmpeg)")
 	rootCmd.Flags().Int("error-slate-retry-max-minutes", 10, "How long to keep showing the slate and retrying upstream before giving up")
 	rootCmd.Flags().String("error-slate-messages-file", "", "Optional JSON file overriding the per-error-code slate messages")
+
+	// Radio card
+	rootCmd.Flags().Bool("radio-card-enabled", false, "Show a station card (logo + name) as video on audio-only radio streams (requires ffmpeg)")
 
 	// Session / stream timeout configuration
 	rootCmd.Flags().Int("session-timeout-minutes", 0, "Session inactivity timeout in minutes (0 = manager default)")

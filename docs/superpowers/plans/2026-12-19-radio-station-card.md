@@ -15,6 +15,7 @@
 - Flag `--radio-card-enabled` / env `RADIO_CARD_ENABLED`, default `false`; forced off by pass-through mode (`ApplyPassThrough`).
 - No new Go dependencies (`vendor/` stays as is).
 - ffmpeg proven settings (spike): input 0 = upstream TS on stdin; input 1 = `-f image2pipe -framerate 1` on a pipe (fd 3); `-map 1:v -map 0:a -c:a copy -c:v libx264 -preset veryfast -tune stillimage -pix_fmt yuv420p -g 1 -r 1 -f mpegts pipe:1`.
+- Burn-in guard: logo and name swap places every 5 minutes.
 - Cards: 1280×720 JPEG, background `0x101010`, slate font (`fontFile()`); logo scaled to fit 360×360 at top centre; name in white, size 56, wrapped with `wrap()` at most 2 lines of 32 runes, ellipsised.
 - Generic icon: drawn with drawtext (`((•))`, colour `0x888888`, size 160), no image asset.
 - Radio Browser: User-Agent `stream-share`; one lookup per station ever (misses retried after 7 days).
@@ -56,17 +57,18 @@
 **Interfaces:**
 - Consumes: `fontFile`, `sanitize`, `wrap`, `lockKey`, `Available`, `g.dir` (same package).
 - Produces:
-  - `type Card struct { Name string; LogoPath string }` (LogoPath "" = generic icon)
+  - `type Card struct { Name string; LogoPath string; Flipped bool }` (LogoPath "" = generic icon; Flipped = name on top, picture below, against burn-in)
   - `func (g *Generator) CardImage(c Card) (string, error)` — path of a cached JPEG, rendered once per content key.
-  - `func cardFilter(name string, hasLogo bool) string` (unexported, testable without ffmpeg).
+  - `func cardFilter(name string, hasLogo, flipped bool) string` (unexported, testable without ffmpeg).
 
 - [ ] **Step 1:** Tests:
   - `TestCardFilterWrapsLongName`: a 70-rune name → filter has exactly 2 name `drawtext` entries, second ends in `…`.
   - `TestCardFilterSanitizesName`: name `a'b:c%d\e` → no raw `'`, `:` or `%` from the name in the filter (same rules as `TestBuildFilter...` slate tests).
   - `TestCardFilterIconWithoutLogo` / `WithLogo`: icon drawtext present only when `hasLogo` false; `overlay` present only when true.
-  - `TestCardImageCachesByContent` (skip when ffmpeg missing, like existing slate tests): same Card twice → same path, one file; different LogoPath → different path.
+  - `TestCardFilterFlipped`: flipped → name y-positions above the picture's, not flipped → below.
+  - `TestCardImageCachesByContent` (skip when ffmpeg missing, like existing slate tests): same Card twice → same path, one file; different LogoPath or Flipped → different path.
 - [ ] **Step 2:** `go test ./pkg/slate -run Card` → FAIL.
-- [ ] **Step 3:** Implement. Cache key: `hashView("card", name, logoPath, "")` (logo files are content-named) (reuse `hashView` by passing these as its string fields); file `card-<key>.jpg`. Render as in the spike: `-f lavfi -i color=c=0x101010:s=1280x720 [-i logo] -frames:v 1 -filter_complex ...`. Partial file removed on failure (as `Clip`).
+- [ ] **Step 3:** Implement. Cache key: `hashView("card", name, logoPath, f)` with `f` = `"flipped"` or `""` (logo files are content-named); file `card-<key>.jpg`. Render as in the spike: `-f lavfi -i color=c=0x101010:s=1280x720 [-i logo] -frames:v 1 -filter_complex ...`. Partial file removed on failure (as `Clip`).
 - [ ] **Step 4:** Tests PASS.
 - [ ] **Step 5:** Commit `feat(slate): station card images`.
 
@@ -158,11 +160,11 @@
 Behaviour:
 - `info.Radio` → start ffmpeg on the first `Write`. Otherwise hold chunks (max 1.5 s or 512 KiB) feeding `tsutil.AudioOnly`; audio-only → start ffmpeg and feed it the held chunks; not audio-only or undecided → `emit` the held chunks raw and return false from then on.
 - `Write` puts the chunk on a bounded channel (64 chunks) drained by a writer goroutine into ffmpeg's stdin; channel full → give up (return false). Never blocks the pump.
-- Picture: read the card JPEG into memory once at start (`[]byte` in an `atomic.Pointer`); `onFound` renders the logo card, reads it once and swaps the pointer. A 1 s ticker writes the current bytes to the picture pipe (`ExtraFiles[0]`); ffmpeg args from Global Constraints. A stdout reader goroutine calls `emit`.
+- Picture: alternate the normal and `Flipped` card each interval (Global Constraints); the flipped card is rendered on its first use. Read each card JPEG into memory once at start (`[]byte` in an `atomic.Pointer`); `onFound` renders the logo card, reads it once and swaps the pointer. A 1 s ticker writes the current bytes to the picture pipe (`ExtraFiles[0]`); ffmpeg args from Global Constraints. A stdout reader goroutine calls `emit`.
 - Any ffmpeg error or exit → give up; held/queued chunks not yet emitted are dropped (the session marks a discontinuity). Logged once at warning level. Never restarted for this buffer.
 
 - [ ] **Step 1:** Tests:
-  - radiocard (fake ffmpeg script via `command`; fixtures built with Task 4 helpers): `TestRadioOutputIsFfmpegOutput`; `TestRadioGivesUpOnExit` (fake exits after 1 KiB → `Write` returns false); `TestRadioWriteNeverBlocks` (fake never reads stdin → 100 `Write`s return within 100 ms, then false); `TestRadioPictureSwitch` (fake records fd-3 bytes; after `onFound` the frames equal the logo card bytes; card file read once per picture); `TestRadioDetectHoldsAtMost` (`live` without PMT → held bytes emitted raw within 1.6 s, no ffmpeg started); `TestRadioDetectAudioOnlyStarts`; `TestFactoryNilWhenUnavailable`.
+  - radiocard (fake ffmpeg script via `command`; fixtures built with Task 4 helpers): `TestRadioOutputIsFfmpegOutput`; `TestRadioGivesUpOnExit` (fake exits after 1 KiB → `Write` returns false); `TestRadioWriteNeverBlocks` (fake never reads stdin → 100 `Write`s return within 100 ms, then false); `TestRadioPictureSwitch` (fake records fd-3 bytes; after `onFound` the frames equal the logo card bytes; card file read once per picture); `TestRadioFlipsEveryInterval` (flip interval as a package var set to 50 ms in the test → frames alternate between the two card variants); `TestRadioDetectHoldsAtMost` (`live` without PMT → held bytes emitted raw within 1.6 s, no ffmpeg started); `TestRadioDetectAudioOnlyStarts`; `TestFactoryNilWhenUnavailable`.
   - server: catalog fixture with one `radio_streams` and one `live` channel → `radioInfo` Radio true/false, name, logo; missing channel → zero value.
 - [ ] **Step 2:** `go test ./pkg/radiocard ./pkg/server -run Radio` → FAIL.
 - [ ] **Step 3:** Implement. `setupRadioCard`: when `RadioCardEnabled` and the slate generator is available, `radiologo.New(filepath.Join(utils.SlateCacheDir(), "radiologo"), &http.Client{Timeout: 10 * time.Second}, "")`, `SetTransformFactory(radiocard.Factory(gen, finder, c.radioInfo))`; log ENABLED / DISABLED / unavailable like the slate bootstrap. `radiologo/` is not pruned. Write `radiologo.json` atomically (temp file + rename, as `loadImageSigningKey` does).

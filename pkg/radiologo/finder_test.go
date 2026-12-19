@@ -205,15 +205,11 @@ func (s *stub) requests() []url.Values {
 func (s *stub) lookup(t *testing.T, name string) bool {
 	t.Helper()
 	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
-	ch := make(chan string, 1)
-	f.Logo("k", name, "", func(p string) { ch <- p })
+	f.Logo("k", name, "", nil)
 	waitDone(t, f, "k")
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cache["k"].Path != "" // record() ran, so this is final
 }
 
 func named(names ...string) []map[string]any {

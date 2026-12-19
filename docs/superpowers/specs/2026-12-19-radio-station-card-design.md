@@ -135,7 +135,7 @@ Eligibility and the on/off check follow the existing `slateEligible` /
   icon card; when the lookup finds a logo, switch to the logo card (owner's
   choice: no restart needed).
 - Layout: logo centred in the upper part, scaled to fit, station name below.
-  The generic icon is an asset shipped in the image (license-clean).
+  The generic icon is drawn with drawtext in the slate font (no image asset).
 - Station name comes from the catalog; provider prefixes like `NL|` / `NL `
   are stripped for display and lookup.
 

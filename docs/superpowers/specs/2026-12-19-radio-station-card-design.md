@@ -119,10 +119,21 @@ Eligibility and the on/off check follow the existing `slateEligible` /
 
 ### Card picture
 
-- Drawn by the live ffmpeg itself (logo input + `overlay` + `drawtext` in its
-  filtergraph), so no separate render run. Reuse the slate helpers for font,
-  text sanitising and truncation (`fontFile`, `sanitize`, `truncateRunes`) and
-  `Available()` for the ffmpeg check, exporting or moving them as needed.
+- ffmpeg gets two inputs: the upstream audio (copied untouched) and a picture
+  stream that StreamShare writes into it (e.g. `image2pipe` at ~1 fps). Every
+  video frame is a keyframe, so a picture change shows within about a second
+  plus the player's buffer.
+- Cards are rendered once per (station, picture) with a short ffmpeg run in the
+  slate look and kept on disk; StreamShare repeats the bytes of the current
+  card. Reuse the slate helpers: font, text sanitising and truncation
+  (`fontFile`, `sanitize`, `truncateRunes`); render dedupe (`lockKey`, content
+  key via `hashView`, widened to cover the picture rather than adding a radio
+  branch); the cache and pruning; and `Available()` for the ffmpeg check.
+  Export or move them as needed.
+- The picture switches live, without restarting the stream: start with the
+  provider's `stream_icon` card if there is one, otherwise the generic radio
+  icon card; when the lookup finds a logo, switch to the logo card (owner's
+  choice: no restart needed).
 - Layout: logo centred in the upper part, scaled to fit, station name below.
   The generic icon is an asset shipped in the image (license-clean).
 - Station name comes from the catalog; provider prefixes like `NL|` / `NL `
@@ -135,10 +146,9 @@ Eligibility and the on/off check follow the existing `slateEligible` /
 - Query by cleaned name; accept a result only when the names match closely
   (normalised comparison, not just "first result"); prefer higher-voted
   entries; use the provider prefix as a country hint when present.
-- Never waits on the start path: a station with no cached result starts with
-  the generic icon (or the provider's `stream_icon`) and the lookup runs in the
-  background; the next play uses the found logo. A running stream does not
-  change picture.
+- Never waits on the start path: the lookup runs in the background; on a hit
+  the running stream switches picture (see Card picture). Later plays start
+  with the logo straight away.
 - Results (hits and misses) in one small JSON map in the data dir, loaded once
   at start and written on change; logo files next to it. Misses may be retried
   after a long interval.
@@ -167,6 +177,8 @@ after the instance flag exists.
 
 ## Left to the builder
 
+- How the picture stream is timed against the live audio (wall clock vs
+  pacing frames from StreamShare), so video neither drifts nor stalls audio.
 - How the transform step coexists with reconnects, failover and slate retries.
   Requirement: one ffmpeg per buffer lifetime, and the output timeline stays
   continuous across an upstream reconnect, or is marked as a discontinuity.

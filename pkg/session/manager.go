@@ -35,6 +35,7 @@ import (
 	"github.com/lucasduport/stream-share/pkg/catchup"
 	"github.com/lucasduport/stream-share/pkg/database"
 	"github.com/lucasduport/stream-share/pkg/provider"
+	"github.com/lucasduport/stream-share/pkg/tsutil"
 	"github.com/lucasduport/stream-share/pkg/types"
 	"github.com/lucasduport/stream-share/pkg/utils"
 )
@@ -47,6 +48,7 @@ type SessionManager struct {
 	userSessions       map[string]*types.UserSession   // username -> session
 	streamSessions     map[string]*types.StreamSession // streamID -> session
 	streamBuffers      map[string]*StreamBuffer        // streamID -> buffer
+	transformFactory   TransformFactory                // nil: streams pass through (guarded by streamLock)
 	db                 *database.DBManager
 	tempLinks          map[string]*types.TemporaryLink // token -> temp link
 	userLock           sync.RWMutex
@@ -199,6 +201,13 @@ type StreamBuffer struct {
 	// without opening any additional connection to the provider.
 	probeTaps     []*probeTap
 	probeTapsLock sync.Mutex
+
+	// transform, when set, rewrites the stream (see Transform); rawMarker
+	// marks the raw stream's discontinuity once it has given up. emitMu
+	// serialises emit: the transform calls it from its own goroutine.
+	transform Transform
+	rawMarker *tsutil.Marker
+	emitMu    sync.Mutex
 
 	// ready is closed once the pump knows whether the upstream came up, so the
 	// HTTP handler can decide what to send before it commits to a 200. startErr
@@ -804,6 +813,10 @@ func (sm *SessionManager) startStream(username, streamID, streamType, streamTitl
 		}
 	}
 
+	if client != nil && sm.transformFactory != nil {
+		streamBuffer.transform = sm.transformFactory(streamID, streamType, func(b []byte) { sm.emit(streamBuffer, b) })
+	}
+
 	sm.streamBuffers[streamID] = streamBuffer
 
 	// Start the single upstream pump that fans out to all clients
@@ -1045,6 +1058,9 @@ const reconnectAttempts = 3
 // to every attached client. It is the only reader of the upstream body.
 func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url.URL) {
 	utils.DebugLog("Starting stream from %s", utils.MaskURL(upstreamURL.String()))
+	if buffer.transform != nil {
+		defer buffer.transform.Close()
+	}
 
 	// Create a context that cancels when the stream is stopped
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1168,20 +1184,16 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			// (dataBuffer is reused on the next read).
 			chunk := make([]byte, n)
 			copy(chunk, dataBuffer[:n])
-			sm.fanOut(buffer, chunk)
-
-			// Async disk write for local catchup (non-blocking, never stalls the pump)
-			if buffer.diskWrite != nil {
-				buffer.diskWrite(chunk)
-			}
-
-			// Feed any attached probe taps (e.g. technical-info sampling). Almost
-			// always empty, so this is a cheap lock+iterate over nothing.
-			buffer.probeTapsLock.Lock()
-			taps := buffer.probeTaps
-			buffer.probeTapsLock.Unlock()
-			for _, t := range taps {
-				t.feed(chunk)
+			switch t := buffer.transform; {
+			case t == nil:
+				sm.emit(buffer, chunk)
+			case buffer.rawMarker == nil && t.Write(chunk):
+				// transformed: the transform emits its own output
+			default:
+				if buffer.rawMarker == nil { // given up: raw from here, its clock jumps once
+					buffer.rawMarker = tsutil.NewMarker()
+				}
+				sm.emit(buffer, buffer.rawMarker.Mark(chunk))
 			}
 
 			// Touch stream LastRequested to avoid cleanup timeout while data flows.
@@ -1219,6 +1231,27 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			sm.stopStreamLocking(buffer)
 			return
 		}
+	}
+}
+
+// emit sends one chunk to the stream's clients, disk buffer and probe taps.
+func (sm *SessionManager) emit(buffer *StreamBuffer, chunk []byte) {
+	buffer.emitMu.Lock()
+	defer buffer.emitMu.Unlock()
+	sm.fanOut(buffer, chunk)
+
+	// Async disk write for local catchup (non-blocking, never stalls the pump)
+	if buffer.diskWrite != nil {
+		buffer.diskWrite(chunk)
+	}
+
+	// Feed any attached probe taps (e.g. technical-info sampling). Almost
+	// always empty, so this is a cheap lock+iterate over nothing.
+	buffer.probeTapsLock.Lock()
+	taps := buffer.probeTaps
+	buffer.probeTapsLock.Unlock()
+	for _, t := range taps {
+		t.feed(chunk)
 	}
 }
 

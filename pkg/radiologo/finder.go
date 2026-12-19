@@ -43,6 +43,7 @@ type Finder struct {
 	dir     string
 	client  *http.Client
 	mu      sync.Mutex
+	writeMu sync.Mutex // orders cache-file writes so an older snapshot cannot win
 	cache   map[string]entry
 	running map[string]bool
 	base    string // Radio Browser base URL; "" = resolve a mirror
@@ -66,6 +67,9 @@ func New(dir string, client *http.Client, apiBase string) *Finder {
 // usable cache entry it starts one background lookup per key and calls onFound
 // (may be nil) on a hit.
 func (f *Finder) Logo(key, name, providerURL string, onFound func(path string)) string {
+	if strings.HasPrefix(strings.TrimSpace(name), "#") { // category header
+		return ""
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := f.cache[key]
@@ -106,6 +110,8 @@ func (f *Finder) lookup(key, name, providerURL string, onFound func(string)) {
 
 // record stores a lookup result, frees the key and rewrites the cache file.
 func (f *Finder) record(key string, e entry) {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
 	f.mu.Lock()
 	delete(f.running, key)
 	f.cache[key] = e
@@ -201,14 +207,14 @@ func resolveMirror() string {
 	return mirrorDNS
 }
 
-func (f *Finder) fromRadioBrowser(name string) ([]byte, bool) {
-	clean, country := CleanName(name)
-	q := url.Values{"name": {clean}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}, "limit": {"10"}}
+// search queries Radio Browser once and keeps the results that have a
+// favicon. ok is false when the request failed.
+func (f *Finder) search(q, country string) (results []station, ok bool) {
+	v := url.Values{"name": {q}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}, "limit": {"10"}}
 	if country != "" {
-		q.Set("countrycode", country)
+		v.Set("countrycode", country)
 	}
-	base := f.apiBase()
-	b, err := f.get(base+"/json/stations/search?"+q.Encode(), 4*maxBytes)
+	b, err := f.get(f.apiBase()+"/json/stations/search?"+v.Encode(), 4*maxBytes)
 	if err != nil {
 		if !f.fixed { // mirror may be down: re-resolve next time
 			f.mu.Lock()
@@ -217,16 +223,44 @@ func (f *Finder) fromRadioBrowser(name string) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	var stations []struct{ Name, Favicon string }
-	if json.Unmarshal(b, &stations) != nil {
+	var all []station
+	if json.Unmarshal(b, &all) != nil {
 		return nil, false
 	}
-	for _, s := range stations {
-		if s.Favicon != "" && Matches(clean, s.Name) {
-			if img, ok := f.download(s.Favicon); ok {
-				return img, true
+	for _, s := range all {
+		if s.Favicon != "" {
+			results = append(results, s)
+		}
+	}
+	return results, true
+}
+
+// fromRadioBrowser tries the full cleaned name (exact or prefix match), then
+// shortens it one word at a time down to 2 words (exact match only). A country
+// hint is used for the first query only: if it finds nothing, the full name is
+// retried without it and so are all shortened levels.
+func (f *Finder) fromRadioBrowser(name string) ([]byte, bool) {
+	clean, code := CleanName(name)
+	words := strings.Fields(clean)
+	countries := []string{""}
+	if cc := countryHint(code); cc != "" {
+		countries = []string{cc, ""}
+	}
+	lo := min(2, len(words))
+	for n := len(words); n >= lo && n > 0; n-- {
+		q := strings.Join(words[:n], " ")
+		for _, cc := range countries {
+			results, ok := f.search(q, cc)
+			if !ok {
+				return nil, false
+			}
+			if s := pick(q, results, n == len(words)); s != nil {
+				if img, ok := f.download(s.Favicon); ok {
+					return img, true
+				}
 			}
 		}
+		countries = []string{""}
 	}
 	return nil, false
 }

@@ -3,45 +3,52 @@
 package radiologo
 
 import (
-	"slices"
+	"regexp"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// CleanName strips a provider prefix ("XX|", "XX:", "XX -", "XX " with XX a 2-3
-// letter upper-case code) and returns the code as a country hint.
+var (
+	sepPrefix   = regexp.MustCompile(`^([A-Za-z]{2,4})(?: *[|:]| +- +)\s*(\S.*)$`)
+	spacePrefix = regexp.MustCompile(`^([A-Z]{2}) +(\S.*)$`)
+)
+
+// CleanName strips a provider prefix and returns it as the country hint: 2-4
+// letters before a separator (| : or a spaced -), or exactly 2 upper-case
+// letters before a space. A name starting with '#' is a category header and
+// returns ("", "").
 func CleanName(name string) (clean, country string) {
 	name = strings.TrimSpace(name)
-	i := 0
-	for i < len(name) && i < 3 && name[i] >= 'A' && name[i] <= 'Z' {
-		i++
+	if strings.HasPrefix(name, "#") {
+		return "", ""
 	}
-	if i < 2 || i == len(name) {
-		return name, ""
+	if m := sepPrefix.FindStringSubmatch(name); m != nil {
+		return strings.TrimSpace(m[2]), m[1]
 	}
-	rest := strings.TrimLeft(name[i:], " ")
-	switch {
-	case strings.HasPrefix(rest, "|"), strings.HasPrefix(rest, ":"):
-		rest = rest[1:]
-	case strings.HasPrefix(rest, "-"):
-		rest = rest[1:]
-		if !strings.HasPrefix(rest, " ") && len(rest) > 0 { // "NL-Foo" is not a prefix
-			return name, ""
-		}
-	case len(rest) == len(name)-i: // no separator at all, needs a space ("DE Radio")
-		return name, ""
+	if m := spacePrefix.FindStringSubmatch(name); m != nil {
+		return strings.TrimSpace(m[2]), m[1]
 	}
-	if rest = strings.TrimSpace(rest); rest == "" {
-		return name, ""
-	}
-	return rest, name[:i]
+	return name, ""
 }
 
-// words lower-cases, folds accents and drops punctuation; with strip it also
-// drops the words radio/fm.
-func words(s string, strip bool) []string {
+// countryHint maps a prefix to a Radio Browser country code; only real
+// 2-letter codes are sent.
+func countryHint(code string) string {
+	code = strings.ToUpper(code)
+	if code == "UK" {
+		return "GB"
+	}
+	if len(code) == 2 {
+		return code
+	}
+	return ""
+}
+
+// normalise lower-cases, folds accents, turns punctuation into spaces and
+// collapses spaces.
+func normalise(s string) string {
 	var b strings.Builder
 	for _, r := range norm.NFD.String(s) {
 		switch {
@@ -52,34 +59,25 @@ func words(s string, strip bool) []string {
 			b.WriteByte(' ')
 		}
 	}
-	var out []string
-	for _, w := range strings.Fields(b.String()) {
-		if !strip || (w != "radio" && w != "fm") {
-			out = append(out, w)
-		}
-	}
-	return out
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-func hasRun(hay, needle []string) bool {
-	for i := 0; i+len(needle) <= len(hay); i++ {
-		j := 0
-		for j < len(needle) && hay[i+j] == needle[j] {
-			j++
-		}
-		if j == len(needle) {
-			return true
-		}
-	}
-	return false
-}
+// station is a Radio Browser result that has a favicon.
+type station struct{ Name, Favicon string }
 
-// Matches reports whether two station names are equal after normalising
-// (radio/fm dropped), or one contains the other as whole words.
-func Matches(query, candidate string) bool {
-	if q, c := words(query, true), words(candidate, true); len(q) > 0 && slices.Equal(q, c) {
-		return true
+// pick returns the best result for q, or nil: an exact normalised match first,
+// then (only when prefixOK) a name starting with q and a space.
+func pick(q string, results []station, prefixOK bool) *station {
+	nq := normalise(q)
+	var prefix *station
+	for i, s := range results {
+		nn := normalise(s.Name)
+		if nn == nq {
+			return &results[i]
+		}
+		if prefixOK && prefix == nil && strings.HasPrefix(nn, nq+" ") {
+			prefix = &results[i]
+		}
 	}
-	q, c := words(query, false), words(candidate, false)
-	return len(q) > 0 && len(c) > 0 && (hasRun(q, c) || hasRun(c, q))
+	return prefix
 }

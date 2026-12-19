@@ -4,33 +4,23 @@ import "testing"
 
 func TestCleanName(t *testing.T) {
 	for _, c := range []struct{ in, clean, country string }{
+		{"NL | Radio Example 10", "Radio Example 10", "NL"},
 		{"NL| Radio Example FM", "Radio Example FM", "NL"},
-		{"NL: Radio Example FM", "Radio Example FM", "NL"},
-		{"NLD - Radio Example", "Radio Example", "NLD"},
-		{"DE Radio Example", "Radio Example", "DE"},
+		{"EXYU: Station X", "Station X", "EXYU"},
+		{"DE - Station Y", "Station Y", "DE"},
+		{"NL Example Radio", "Example Radio", "NL"},
+		{"XYZ-3", "XYZ-3", ""},
+		{"QRS-Info Radio", "QRS-Info Radio", ""},
+		{"XYZ 3", "XYZ 3", ""},
+		{"QRS 4 Region", "QRS 4 Region", ""},
 		{"Radio Example", "Radio Example", ""},
-		{"BBC", "BBC", ""},
+		{"NLradio", "NLradio", ""},
+		{"##### CATEGORY #####", "", ""},
+		{"  # Header", "", ""},
 	} {
 		clean, country := CleanName(c.in)
 		if clean != c.clean || country != c.country {
 			t.Errorf("CleanName(%q) = (%q,%q), want (%q,%q)", c.in, clean, country, c.clean, c.country)
-		}
-	}
-}
-
-func TestMatches(t *testing.T) {
-	for _, c := range []struct {
-		q, cand string
-		want    bool
-	}{
-		{"Radio Example FM", "RADIO EXAMPLE", true},
-		{"Unser Radio", "Unser Ding", false},
-		{"Example 1", "Example 104.5 Rock", false},
-		{"Example Rock", "Example Rock 104.5", true},
-		{"Café Zoé", "cafe zoe", true},
-	} {
-		if got := Matches(c.q, c.cand); got != c.want {
-			t.Errorf("Matches(%q,%q) = %v, want %v", c.q, c.cand, got, c.want)
 		}
 	}
 }

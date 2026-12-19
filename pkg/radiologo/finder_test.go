@@ -2,12 +2,15 @@ package radiologo
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,13 +47,21 @@ func found(f *Finder, key, name, url string) chan string {
 }
 
 func TestLogoNeverBlocks(t *testing.T) {
-	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(5 * time.Second) }))
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	}))
 	defer slow.Close()
 	f := New(t.TempDir(), slow.Client(), slow.URL)
 	start := time.Now()
 	if p := f.Logo("k", "Radio Example", slow.URL+"/x.png", func(string) {}); p != "" || time.Since(start) > 50*time.Millisecond {
 		t.Fatalf("Logo = %q after %v", p, time.Since(start))
 	}
+	close(release)
+	waitDone(t, f, "k") // let the background job end before the test does
 }
 
 func TestLogoProviderFirst(t *testing.T) {
@@ -133,8 +144,189 @@ func TestLogoRejectsBadImages(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
 			defer srv.Close()
 			f := New(t.TempDir(), srv.Client(), srv.URL+"/none") // API path 404s
-			f.Logo("k", "Radio Example", srv.URL+"/l.png", func(string) { t.Error("unexpected hit") })
+			f.Logo("k", "Radio Example", srv.URL+"/l.png", nil)
 			waitDone(t, f, "k")
+			f.mu.Lock()
+			e := f.cache["k"]
+			f.mu.Unlock()
+			if e.Path != "" || e.MissUntil == 0 {
+				t.Fatalf("entry = %+v, want a miss", e)
+			}
 		})
+	}
+}
+
+// stub serves canned results per name query and records every request.
+type stub struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	reqs []url.Values
+	favs []string
+}
+
+func (s *stub) downloads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.favs...)
+}
+
+func newStub(t *testing.T, results func(q url.Values) []map[string]any) *stub {
+	t.Helper()
+	s := &stub{}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fav.png" {
+			s.mu.Lock()
+			s.favs = append(s.favs, r.URL.Query().Get("n"))
+			s.mu.Unlock()
+			w.Write(pngBytes(t, 10, 10))
+			return
+		}
+		q := r.URL.Query()
+		s.mu.Lock()
+		s.reqs = append(s.reqs, q)
+		s.mu.Unlock()
+		res := results(q)
+		for _, m := range res {
+			m["favicon"] = s.srv.URL + "/fav.png?n=" + url.QueryEscape(m["name"].(string))
+		}
+		json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *stub) requests() []url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]url.Values(nil), s.reqs...)
+}
+
+// lookup runs one lookup and reports whether it hit.
+func (s *stub) lookup(t *testing.T, name string) bool {
+	t.Helper()
+	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
+	ch := make(chan string, 1)
+	f.Logo("k", name, "", func(p string) { ch <- p })
+	waitDone(t, f, "k")
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func named(names ...string) []map[string]any {
+	var out []map[string]any
+	for _, n := range names {
+		out = append(out, map[string]any{"name": n})
+	}
+	return out
+}
+
+func TestMatchExactBeatsPrefix(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return named("Example FM Hits", "Example FM") })
+	if !s.lookup(t, "Example FM") {
+		t.Fatal("no hit")
+	}
+	if got := s.downloads(); len(got) != 1 || got[0] != "Example FM" {
+		t.Fatalf("downloaded %v, want only the exact match", got)
+	}
+}
+
+func TestNoShortCodeFalseHit(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return named("Other Radio 3") })
+	if s.lookup(t, "ABC 3") {
+		t.Fatal("unexpected hit")
+	}
+}
+
+func TestShortenToParent(t *testing.T) {
+	s := newStub(t, func(q url.Values) []map[string]any {
+		if q.Get("name") == "Example Land" {
+			return named("Example Land")
+		}
+		return nil
+	})
+	if !s.lookup(t, "Example Land Studio Town") {
+		t.Fatal("no hit")
+	}
+	if n := len(s.requests()); n != 3 {
+		t.Fatalf("%d requests, want 3", n)
+	}
+}
+
+func TestShortenedNeedsExact(t *testing.T) {
+	s := newStub(t, func(q url.Values) []map[string]any {
+		if q.Get("name") == "Hit Example" {
+			return named("Hit Example Max")
+		}
+		return nil
+	})
+	if s.lookup(t, "Hit Example Gold") {
+		t.Fatal("unexpected hit")
+	}
+}
+
+func TestFullNameAcceptsPrefix(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return named("Example FM Hits") })
+	if !s.lookup(t, "Example FM") {
+		t.Fatal("no hit")
+	}
+}
+
+func TestCountryRetryWithout(t *testing.T) {
+	s := newStub(t, func(q url.Values) []map[string]any {
+		if q.Get("countrycode") != "" {
+			return nil
+		}
+		return named("Example")
+	})
+	if !s.lookup(t, "UK Example") {
+		t.Fatal("no hit")
+	}
+	reqs := s.requests()
+	if len(reqs) != 2 || reqs[0].Get("countrycode") != "GB" || reqs[1].Get("countrycode") != "" {
+		t.Fatalf("requests %v", reqs)
+	}
+}
+
+func TestFakeCodeNotSent(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return nil })
+	s.lookup(t, "EXYU | Example")
+	for _, q := range s.requests() {
+		if q.Has("countrycode") {
+			t.Fatalf("countrycode sent: %v", q)
+		}
+	}
+}
+
+func TestHeaderSkipped(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return nil })
+	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
+	if f.Logo("k", "##### X #####", "", func(string) { t.Error("hit") }) != "" {
+		t.Fatal("path for header")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := len(s.requests()); n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+}
+
+func TestCountryDroppedAfterFirstMiss(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return nil })
+	if s.lookup(t, "NL Example Land Studio Town") {
+		t.Fatal("unexpected hit")
+	}
+	// full name with and without the country, then 3 and 2 words without it
+	reqs := s.requests()
+	want := []string{"NL", "", "", ""}
+	if len(reqs) != len(want) {
+		t.Fatalf("%d requests, want %d: %v", len(reqs), len(want), reqs)
+	}
+	for i, r := range reqs {
+		if r.Get("countrycode") != want[i] {
+			t.Errorf("request %d countrycode %q, want %q", i, r.Get("countrycode"), want[i])
+		}
 	}
 }

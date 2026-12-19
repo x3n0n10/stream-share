@@ -145,9 +145,16 @@ Eligibility and the on/off check follow the existing `slateEligible` /
 
 - Own small package (e.g. `pkg/radiologo`): name cleanup, Radio Browser query,
   match check, logo download, cache.
-- Query by cleaned name; accept a result only when the names match closely
-  (normalised comparison, not just "first result"); prefer higher-voted
-  entries; use the provider prefix as a country hint when present.
+- Name cleanup: strip a 2-4 letter prefix before `|`, `:` or a spaced ` - `, or exactly 2
+  upper-case letters before a space (`XYZ 3` is not a prefix); the prefix is the
+  country hint, only a 2-letter code is sent (`UK` becomes `GB`), and a search
+  with a country is retried once without it. Names starting with `#` are
+  category headers and are never looked up.
+- Match on the normalised name (lower-case, accents folded, punctuation as
+  space; `radio`/`fm` are kept): an exact match wins, else a result starting
+  with the full name plus a space. If nothing is found, drop the last word and
+  query again down to 2 words; shortened queries accept exact matches only.
+  Results come ordered by votes and need a favicon.
 - Never waits on the start path: the lookup runs in the background; on a hit
   the running stream switches picture (see Card picture). Later plays start
   with the logo straight away.

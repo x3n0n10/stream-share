@@ -80,15 +80,15 @@
 
 **Interfaces:**
 - Produces:
-  - `func CleanName(name string) (clean, country string)` — strips provider prefixes (`XX|`, `XX:`, `XX -`, `XX ` when XX is a 2–3 letter upper-case code) and returns the code as country hint.
-  - `func Matches(query, candidate string) bool` — normalised (lower-case, accents folded, punctuation and the words `radio`/`fm` dropped) equality, or one contains the other as whole words.
+  - `func CleanName(name string) (clean, country string)` — strips provider prefixes (`XX|`, `XX:`, `XX -`, `XX ` when XX is a 2–3 letter upper-case code) and returns the code as country hint. **Superseded by the Task 3b rules (see the design doc, Logo lookup).**
+  - `func Matches(query, candidate string) bool` — normalised (lower-case, accents folded, punctuation and the words `radio`/`fm` dropped) equality, or one contains the other as whole words. **Superseded by Task 3b: `Matches` is gone; matching is exact, or prefix for the full name.**
   - `type Finder struct` with `func New(dir string, client *http.Client, apiBase string) *Finder` (apiBase "" = resolve a mirror once via `all.api.radio-browser.info`, reuse until it fails).
   - `func (f *Finder) Logo(key, name, providerURL string, onFound func(path string)) string` — returns a cached local logo path ("" if none yet) immediately; if no cached result, starts one background job (deduped per key) that tries `providerURL` then Radio Browser and calls `onFound` on a hit. Never blocks.
   - Cache: `dir/radiologo.json` map key → `{path, miss_until}`, loaded once, written on change; logos `dir/<sha1>.img`.
 
 - [ ] **Step 1:** Tests:
   - `TestCleanName`: `"NL| Radio Example FM"` → `("Radio Example FM","NL")`; `"Radio Example"` → `("Radio Example","")`.
-  - `TestMatches`: `("Radio Example FM","RADIO EXAMPLE")` true; `("Unser Radio","Unser Ding")` false; `("Example 1","Example 104.5 Rock")` false; `("Example Rock","Example Rock 104.5")` true.
+  - `TestMatches`: `("Radio Example FM","RADIO EXAMPLE")` true; `("Example Radio","Example Other")` false; `("Example 1","Example 104.5 Rock")` false; `("Example Rock","Example Rock 104.5")` true.
   - `TestLogoNeverBlocks`: httptest server that sleeps 5 s → `Logo` returns "" in < 50 ms.
   - `TestLogoProviderFirst`: provider URL serves a PNG → `onFound` called with a path; Radio Browser server not hit.
   - `TestLogoRadioBrowserFallback`: provider 404, stub API returns `[{"name":"Radio Example","favicon":"<png url>","votes":10}]` → `onFound` called; second `Logo` call returns the path without any request.

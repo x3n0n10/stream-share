@@ -159,4 +159,3 @@ func TestRotationMarksNothing(t *testing.T) {
 	}
 	_ = b.Delete()
 }
-

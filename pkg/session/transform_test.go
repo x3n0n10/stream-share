@@ -37,7 +37,8 @@ type fakeTransform struct {
 	writes   atomic.Int64
 	closed   atomic.Int64
 	out      chan []byte
-	quiet    bool // emit nothing
+	quiet    bool         // emit nothing
+	tag      func([]byte) // if set, Write emits "X" itself before giving up
 	wg       sync.WaitGroup
 }
 
@@ -56,6 +57,10 @@ func newFakeTransform(emit func([]byte), giveUpAt int64, quiet bool) *fakeTransf
 func (f *fakeTransform) Write(chunk []byte) bool {
 	if n := f.writes.Add(1); f.giveUpAt > 0 && n >= f.giveUpAt {
 		return false
+	}
+	if f.tag != nil {
+		f.tag([]byte("X"))
+		return true
 	}
 	if !f.quiet {
 		select {
@@ -79,12 +84,16 @@ type fakeFactory struct {
 	made     []*fakeTransform
 	giveUpAt int64
 	quiet    bool
+	tag      bool
 }
 
 func (ff *fakeFactory) factory(streamID, streamType string, emit func([]byte)) Transform {
 	ff.mu.Lock()
 	defer ff.mu.Unlock()
 	f := newFakeTransform(emit, ff.giveUpAt, ff.quiet)
+	if ff.tag {
+		f.tag = emit
+	}
 	ff.made = append(ff.made, f)
 	return f
 }
@@ -166,19 +175,40 @@ func tsUpstream(t *testing.T) *httptest.Server {
 	}))
 }
 
+// A transform that gave up after its own output: the raw stream's clock
+// jumps, so its first packet is flagged.
 func TestTransformGiveUpEmitsRawWithDiscontinuity(t *testing.T) {
+	if n := giveUpFlags(t, &fakeFactory{giveUpAt: 3, tag: true}); n != 1 {
+		t.Fatalf("discontinuity flags = %d, want 1", n)
+	}
+}
+
+// A transform that gave up before emitting anything of its own: clients
+// only ever see the raw stream, so there is no clock jump to flag.
+func TestTransformGiveUpBeforeOutputNoDiscontinuity(t *testing.T) {
+	if n := giveUpFlags(t, &fakeFactory{giveUpAt: 3, quiet: true}); n != 0 {
+		t.Fatalf("discontinuity flags = %d, want 0", n)
+	}
+}
+
+// giveUpFlags runs a stream through ff and counts the discontinuity flags in
+// the raw TS the client gets after the transform's "X" output.
+func giveUpFlags(t *testing.T, ff *fakeFactory) int {
+	t.Helper()
 	srv := tsUpstream(t)
 	defer srv.Close()
 	sm := newTestManager()
 	defer sm.Stop()
-	ff := &fakeFactory{giveUpAt: 3, quiet: true}
 	sm.SetTransformFactory(ff.factory)
 
 	_, key := startLive(t, sm, srv.URL, "alice", "42")
 	got := collect(t, sm, "42.ts", key, 300*time.Millisecond)
 	removeKey(sm, "42.ts", key)
-	start := bytes.IndexByte(got, tsutil.SyncByte)
-	if start < 0 || len(got)-start < 10*tsutil.PacketSize {
+	start := len(got) - len(bytes.TrimLeft(got, "X"))
+	if ff.tag && start == 0 {
+		t.Fatal("no transform output before the give-up")
+	}
+	if start >= len(got) || got[start] != tsutil.SyncByte || len(got)-start < 10*tsutil.PacketSize {
 		t.Fatalf("client got %d bytes, want raw TS after the give-up", len(got))
 	}
 	flagged := 0
@@ -193,9 +223,7 @@ func TestTransformGiveUpEmitsRawWithDiscontinuity(t *testing.T) {
 			flagged++
 		}
 	}
-	if flagged != 1 {
-		t.Fatalf("discontinuity flags = %d, want 1", flagged)
-	}
+	return flagged
 }
 
 func TestTransformNotForReaderOnly(t *testing.T) {

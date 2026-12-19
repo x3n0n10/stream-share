@@ -202,12 +202,16 @@ type StreamBuffer struct {
 	probeTaps     []*probeTap
 	probeTapsLock sync.Mutex
 
-	// transform, when set, rewrites the stream (see Transform); rawMarker
-	// marks the raw stream's discontinuity once it has given up. emitMu
-	// serialises emit: the transform calls it from its own goroutine.
-	transform Transform
-	rawMarker *tsutil.Marker
-	emitMu    sync.Mutex
+	// transform, when set, rewrites the stream (see Transform). Once it has
+	// given up (gaveUp), rawMarker marks the raw stream's discontinuity, set
+	// only if the transform had emitted output (transformOut): a raw stream
+	// from the start has no clock jump. emitMu serialises emit: the transform
+	// calls it from its own goroutine.
+	transform    Transform
+	transformOut atomic.Bool
+	gaveUp       bool
+	rawMarker    *tsutil.Marker
+	emitMu       sync.Mutex
 
 	// ready is closed once the pump knows whether the upstream came up, so the
 	// HTTP handler can decide what to send before it commits to a 200. startErr
@@ -814,7 +818,12 @@ func (sm *SessionManager) startStream(username, streamID, streamType, streamTitl
 	}
 
 	if client != nil && sm.transformFactory != nil {
-		streamBuffer.transform = sm.transformFactory(streamID, streamType, func(b []byte) { sm.emit(streamBuffer, b) })
+		streamBuffer.transform = sm.transformFactory(streamID, streamType, func(b []byte) {
+			if !streamBuffer.transformOut.Load() {
+				streamBuffer.transformOut.Store(true)
+			}
+			sm.emit(streamBuffer, b)
+		})
 	}
 
 	sm.streamBuffers[streamID] = streamBuffer
@@ -1187,13 +1196,16 @@ func (sm *SessionManager) streamToClients(buffer *StreamBuffer, upstreamURL *url
 			switch t := buffer.transform; {
 			case t == nil:
 				sm.emit(buffer, chunk)
-			case buffer.rawMarker == nil && t.Write(chunk):
+			case !buffer.gaveUp && t.Write(chunk):
 				// transformed: the transform emits its own output
 			default:
-				if buffer.rawMarker == nil { // given up: raw from here, its clock jumps once
-					buffer.rawMarker = tsutil.NewMarker()
+				if !buffer.gaveUp { // given up: raw from here, its clock jumps once if it had output
+					buffer.gaveUp = true
+					if buffer.transformOut.Load() {
+						buffer.rawMarker = tsutil.NewMarker()
+					}
 				}
-				sm.emit(buffer, buffer.rawMarker.Mark(chunk))
+				sm.emit(buffer, buffer.rawMarker.Mark(chunk)) // nil marker: unchanged
 			}
 
 			// Touch stream LastRequested to avoid cleanup timeout while data flows.

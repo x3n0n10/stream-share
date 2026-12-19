@@ -22,7 +22,10 @@ package session
 // buffer and probe taps (e.g. a radio station card). Write takes ownership of
 // chunk, must never block, and returns false once the transform has given
 // up: the session then emits the raw stream from that chunk on, marking a
-// discontinuity once. Close is called once, when the stream's pump ends.
+// discontinuity once if the transform had emitted anything (so a transform
+// that passes raw bytes through should keep doing so rather than give up).
+// Close is called once, when the stream's pump ends; emit is never called
+// after Close returns.
 type Transform interface {
 	Write(chunk []byte) bool
 	Close()

@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lucasduport/stream-share/pkg/tsutil"
 	"github.com/lucasduport/stream-share/pkg/utils"
 )
 
@@ -136,13 +137,13 @@ func (b *DiskBuffer) Restart() error {
 	b.indexMu.Unlock()
 	b.rotateFailing = false
 	atomic.StoreInt32(&b.stopped, 0)
-	go b.drainLoop(b.writeCh, b.drainDone, newTSMarker())
+	go b.drainLoop(b.writeCh, b.drainDone, tsutil.NewMarker())
 	return nil
 }
 
 // drainLoop runs in its own goroutine and is the ONLY writer to the file.
 // After a Restart, marker flags the clock jump at the start of the resumed data.
-func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}, marker *tsMarker) {
+func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}, marker *tsutil.Marker) {
 	// Every exit, failed open and rotation included, tells readers waiting on
 	// DrainDone that no more data is coming.
 	defer close(drainDone)
@@ -162,8 +163,8 @@ func (b *DiskBuffer) drainLoop(writeCh chan []byte, drainDone chan struct{}, mar
 	var sinceLastSample int64
 
 	for chunk := range writeCh {
-		n, werr := f.Write(marker.mark(chunk))
-		if marker != nil && marker.done() {
+		n, werr := f.Write(marker.Mark(chunk))
+		if marker != nil && marker.Done() {
 			marker = nil // the steady state costs nothing
 		}
 		if werr != nil {

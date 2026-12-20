@@ -162,7 +162,8 @@ It supports:
 			SlateCacheStaleHours:      viper.GetInt("slate-cache-stale-hours"),
 
 			// Radio card
-			RadioCardEnabled: viper.GetBool("radio-card-enabled"),
+			RadioCardEnabled:            viper.GetBool("radio-card-enabled"),
+			RadioCardPreferRadioBrowser: viper.GetBool("radio-card-prefer-radio-browser"),
 
 			// Session / stream timeouts
 			SessionTimeoutMinutes:        viper.GetInt("session-timeout-minutes"),
@@ -328,6 +329,7 @@ func init() {
 
 	// Radio card
 	rootCmd.Flags().Bool("radio-card-enabled", false, "Show a station card (logo + name) as video on audio-only radio streams (requires ffmpeg)")
+	rootCmd.Flags().Bool("radio-card-prefer-radio-browser", false, "Look up radio logos in Radio Browser first and use the provider icon only as a fallback")
 
 	// Session / stream timeout configuration
 	rootCmd.Flags().Int("session-timeout-minutes", 0, "Session inactivity timeout in minutes (0 = manager default)")

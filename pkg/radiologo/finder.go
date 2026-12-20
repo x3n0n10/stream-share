@@ -48,6 +48,11 @@ type Finder struct {
 	running map[string]bool
 	base    string // Radio Browser base URL; "" = resolve a mirror
 	fixed   bool   // base was given, never re-resolve
+
+	// PreferRadioBrowser looks in Radio Browser first and uses the provider's
+	// icon only as a fallback. Set it before the first Logo call; results are
+	// cached under an "rb:" key so flipping it keeps both sets of entries.
+	PreferRadioBrowser bool
 }
 
 // New loads the cache in dir. apiBase "" resolves a Radio Browser mirror once
@@ -70,6 +75,9 @@ func (f *Finder) Logo(key, name, providerURL string, onFound func(path string)) 
 	if strings.HasPrefix(strings.TrimSpace(name), "#") { // category header
 		return ""
 	}
+	if f.PreferRadioBrowser {
+		key = "rb:" + key
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := f.cache[key]
@@ -85,9 +93,14 @@ func (f *Finder) Logo(key, name, providerURL string, onFound func(path string)) 
 }
 
 func (f *Finder) lookup(key, name, providerURL string, onFound func(string)) {
-	img, ok := f.download(providerURL)
+	first := func() ([]byte, bool) { return f.download(providerURL) }
+	second := func() ([]byte, bool) { return f.fromRadioBrowser(name) }
+	if f.PreferRadioBrowser {
+		first, second = second, first
+	}
+	img, ok := first()
 	if !ok {
-		img, ok = f.fromRadioBrowser(name)
+		img, ok = second()
 	}
 	path := ""
 	if ok {

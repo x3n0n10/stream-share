@@ -364,6 +364,7 @@ func (c *Config) setupRadioCard() {
 		return
 	}
 	finder := radiologo.New(filepath.Join(utils.SlateCacheDir(), "radiologo"), &http.Client{Timeout: 10 * time.Second}, "")
+	finder.PreferRadioBrowser = c.RadioCardPreferRadioBrowser
 	c.sessionManager.SetTransformFactory(radiocard.Factory(gen, finder, c.radioInfo))
 	utils.InfoLog("Bootstrap: radio station cards ENABLED")
 }

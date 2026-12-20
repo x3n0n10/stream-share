@@ -328,3 +328,70 @@ func TestCountryDroppedAfterFirstMiss(t *testing.T) {
 		}
 	}
 }
+
+// preferLookup runs one lookup with the stub as both Radio Browser (hit or
+// miss) and provider, and returns which logos were downloaded.
+func preferLookup(t *testing.T, prefer, rbHit bool) []string {
+	t.Helper()
+	s := newStub(t, func(url.Values) []map[string]any {
+		if rbHit {
+			return named("Radio Example")
+		}
+		return nil
+	})
+	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
+	f.PreferRadioBrowser = prefer
+	key := "k"
+	if prefer {
+		key = "rb:k"
+	}
+	f.Logo("k", "Radio Example", s.srv.URL+"/fav.png?n=provider", nil)
+	waitDone(t, f, key)
+	return s.downloads()
+}
+
+func TestPreferRadioBrowserHit(t *testing.T) {
+	if got := preferLookup(t, true, true); len(got) != 1 || got[0] != "Radio Example" {
+		t.Fatalf("downloads %v, want only the Radio Browser logo", got)
+	}
+}
+
+func TestPreferRadioBrowserMissFallsBackToProvider(t *testing.T) {
+	if got := preferLookup(t, true, false); len(got) != 1 || got[0] != "provider" {
+		t.Fatalf("downloads %v, want the provider logo", got)
+	}
+}
+
+func TestDefaultModeProviderFirst(t *testing.T) {
+	if got := preferLookup(t, false, true); len(got) != 1 || got[0] != "provider" {
+		t.Fatalf("downloads %v, want the provider logo", got)
+	}
+}
+
+func TestPreferModeUsesSeparateCacheKey(t *testing.T) {
+	s := newStub(t, func(url.Values) []map[string]any { return named("Radio Example") })
+	provider := s.srv.URL + "/fav.png?n=provider"
+	dir := t.TempDir()
+	f := New(dir, s.srv.Client(), s.srv.URL)
+	f.Logo("k", "Radio Example", provider, nil)
+	waitDone(t, f, "k")
+	def := f.Logo("k", "Radio Example", "", nil)
+	if def == "" {
+		t.Fatal("default entry missing")
+	}
+	// same dir, prefer mode: the default entry must not satisfy it
+	g := New(dir, s.srv.Client(), s.srv.URL)
+	g.PreferRadioBrowser = true
+	if p := g.Logo("k", "Radio Example", provider, nil); p != "" {
+		t.Fatalf("prefer mode reused the default entry %q", p)
+	}
+	waitDone(t, g, "rb:k")
+	if p := g.Logo("k", "Radio Example", "", nil); p == "" || p == def {
+		t.Fatalf("prefer path %q, default %q", p, def)
+	}
+	// flipping back still finds the default entry
+	h := New(dir, s.srv.Client(), s.srv.URL)
+	if p := h.Logo("k", "x", "", nil); p != def {
+		t.Fatalf("default after flip = %q, want %q", p, def)
+	}
+}

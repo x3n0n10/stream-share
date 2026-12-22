@@ -139,6 +139,14 @@ type ProxyConfig struct {
 	// a negative value disables pruning.
 	SlateCacheStaleHours int
 
+	// RadioCardEnabled renders a station card (logo + name) as video on
+	// audio-only radio streams. Requires ffmpeg in the image.
+	RadioCardEnabled bool
+
+	// RadioCardPreferRadioBrowser looks station logos up in Radio Browser
+	// before the provider's own icon. Only matters when RadioCardEnabled is on.
+	RadioCardPreferRadioBrowser bool
+
 	// Session / stream timeout configuration
 	SessionTimeoutMinutes        int
 	StreamTimeoutMinutes         int
@@ -229,6 +237,8 @@ func (c *ProxyConfig) ApplyPassThrough() {
 	}
 	c.CatchupEnabled = false
 	c.ErrorSlateEnabled = false
+	c.RadioCardEnabled = false
+	c.RadioCardPreferRadioBrowser = false
 	c.VODCacheEnabled = false
 	c.FailoverInstances = ""
 	c.FailoverKey = ""

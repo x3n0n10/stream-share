@@ -21,6 +21,7 @@ package server
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,8 @@ import (
 	"github.com/lucasduport/stream-share/pkg/discord"
 	"github.com/lucasduport/stream-share/pkg/filter"
 	"github.com/lucasduport/stream-share/pkg/provider"
+	"github.com/lucasduport/stream-share/pkg/radiocard"
+	"github.com/lucasduport/stream-share/pkg/radiologo"
 	"github.com/lucasduport/stream-share/pkg/session"
 	"github.com/lucasduport/stream-share/pkg/slate"
 	"github.com/lucasduport/stream-share/pkg/utils"
@@ -183,6 +186,7 @@ func NewServer(config *config.ProxyConfig) (*Config, error) {
 		}
 	}
 	serverConfig.setupErrorSlate()
+	serverConfig.setupRadioCard()
 	serverConfig.logLDAPAuthCache()
 	serverConfig.applySessionTimeouts()
 	if err := serverConfig.setupDiscordBot(); err != nil {
@@ -345,6 +349,38 @@ func (c *Config) setupErrorSlate() {
 	} else {
 		utils.InfoLog("Bootstrap: error slates DISABLED (set ERROR_SLATE_ENABLED=true to show upstream errors on screen)")
 	}
+}
+
+// setupRadioCard shows a station card (logo + name) as video on audio-only
+// live streams, so TV players show a picture. Requires ffmpeg.
+func (c *Config) setupRadioCard() {
+	if !c.RadioCardEnabled {
+		utils.InfoLog("Bootstrap: radio station cards DISABLED (set RADIO_CARD_ENABLED=true to show a station card on radio streams)")
+		return
+	}
+	gen := slate.New(utils.SlateCacheDir())
+	if !gen.Available() {
+		utils.WarnLog("Bootstrap: radio station cards requested but ffmpeg is unavailable; radio streams stay audio only")
+		return
+	}
+	finder := radiologo.New(filepath.Join(utils.SlateCacheDir(), "radiologo"), &http.Client{Timeout: 10 * time.Second}, "")
+	finder.PreferRadioBrowser = c.RadioCardPreferRadioBrowser
+	c.sessionManager.SetTransformFactory(radiocard.Factory(gen, finder, c.radioInfo))
+	order := "provider icon first, then Radio Browser"
+	if c.RadioCardPreferRadioBrowser {
+		order = "Radio Browser first, then provider icon (RADIO_CARD_PREFER_RADIO_BROWSER)"
+	}
+	utils.InfoLog("Bootstrap: radio station cards ENABLED (logos: %s)", order)
+}
+
+// radioInfo describes a live stream from the cached catalog (never fetches).
+func (c *Config) radioInfo(streamID string) radiocard.Info {
+	m, ok := c.liveChannel(streamID, false)
+	if !ok {
+		return radiocard.Info{}
+	}
+	return radiocard.Info{Radio: catalogString(m["stream_type"]) == "radio_streams",
+		Name: catalogString(m["name"]), LogoURL: catalogString(m["stream_icon"])}
 }
 
 // logLDAPAuthCache reports the LDAP auth cache window. The cache trades

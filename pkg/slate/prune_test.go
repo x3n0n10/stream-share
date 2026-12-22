@@ -42,17 +42,21 @@ func TestPruneCache(t *testing.T) {
 
 	old := write("old.ts", 48*time.Hour)
 	fresh := write("fresh.ts", 1*time.Hour)
-	keep := write("keep.txt", 48*time.Hour) // non-.ts must be left alone
+	oldCard := write("card-x.jpg", 48*time.Hour)
+	keep := write("keep.txt", 48*time.Hour) // non-.ts/.jpg must be left alone
 
 	removed, err := PruneCache(dir, 24*time.Hour)
 	if err != nil {
 		t.Fatalf("PruneCache: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
+	if removed != 2 {
+		t.Errorf("removed = %d, want 2", removed)
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Error("old.ts should have been pruned")
+	}
+	if _, err := os.Stat(oldCard); !os.IsNotExist(err) {
+		t.Error("old card .jpg should have been pruned")
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Error("fresh.ts should have been kept")

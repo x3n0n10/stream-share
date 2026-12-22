@@ -145,7 +145,19 @@ func (g *Generator) Clip(v View) (string, error) {
 	channel := sanitize(v.Channel)
 
 	key := hashView(code, meaning, message, channel)
-	out := filepath.Join(g.dir, key+".ts")
+	return g.cached(key, ".ts", func(out string) error {
+		return g.render(out, code, meaning, message, channel)
+	})
+}
+
+// cached returns the path of the cache file key+ext, calling render(out) to
+// create it when missing. Concurrent callers for the same key wait for a
+// single render rather than each spawning ffmpeg.
+func (g *Generator) cached(key, ext string, render func(out string) error) (string, error) {
+	if !g.Available() {
+		return "", fmt.Errorf("slate: ffmpeg unavailable")
+	}
+	out := filepath.Join(g.dir, key+ext)
 
 	// Serialize per-key so duplicate requests render once.
 	defer g.lockKey(key)()
@@ -153,18 +165,26 @@ func (g *Generator) Clip(v View) (string, error) {
 	if fi, err := os.Stat(out); err == nil && fi.Size() > 0 {
 		return out, nil
 	}
-
 	if err := os.MkdirAll(g.dir, 0o755); err != nil {
 		return "", fmt.Errorf("slate: mkdir %s: %w", g.dir, err)
 	}
-
-	if err := g.render(out, code, meaning, message, channel); err != nil {
+	if err := render(out); err != nil {
 		// Never leave a partial file behind — it would be served as a valid clip.
 		_ = os.Remove(out)
 		return "", err
 	}
-	utils.DebugLog("Error slate: rendered %s", out)
+	utils.DebugLog("Slate: rendered %s", out)
 	return out, nil
+}
+
+// runFFmpeg runs ffmpeg with args under the generation timeout.
+func runFFmpeg(args []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), genTimeout)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("slate: ffmpeg failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 // PruneCache removes cached slate clips whose modification time is older than
@@ -182,7 +202,7 @@ func PruneCache(dir string, maxAge time.Duration) (int, error) {
 	cutoff := time.Now().Add(-maxAge)
 	removed := 0
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".ts") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".ts") && !strings.HasSuffix(e.Name(), ".jpg")) {
 			continue
 		}
 		info, err := e.Info()
@@ -201,9 +221,6 @@ func PruneCache(dir string, maxAge time.Duration) (int, error) {
 // render shells out to ffmpeg. Arguments are passed as a slice (never through a
 // shell) and every interpolated string has been sanitized by the caller.
 func (g *Generator) render(out, code, meaning, message, channel string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), genTimeout)
-	defer cancel()
-
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-f", "lavfi", "-i", fmt.Sprintf("color=c=0x101010:s=1280x720:r=25:d=%d", ClipSeconds),
@@ -217,11 +234,7 @@ func (g *Generator) render(out, code, meaning, message, channel string) error {
 		out,
 	}
 
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("slate: ffmpeg failed: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return runFFmpeg(args)
 }
 
 // buildFilter assembles the drawtext chain. The layout is computed from the
@@ -409,6 +422,11 @@ func ellipsise(lines []string, width int) []string {
 
 // hashView keys the cache on exactly what will be rendered.
 func hashView(code, meaning, message, channel string) string {
-	sum := sha256.Sum256([]byte(code + "|" + meaning + "|" + message + "|" + channel))
+	return hashParts(code, meaning, message, channel)
+}
+
+// hashParts keys the cache on the "|"-joined parts.
+func hashParts(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])[:16]
 }

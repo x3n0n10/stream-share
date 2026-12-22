@@ -21,13 +21,15 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/lucasduport/stream-share/pkg/tsutil"
 )
 
 // tsPacket builds one 188-byte MPEG-TS packet of pid. afLen < 0 means no
 // adaptation field; otherwise an adaptation field of that length follows
 // (its flags byte carries PCR_flag when pcr is set).
 func tsPacket(pid uint16, afLen int, pcr bool, fill byte) []byte {
-	p := bytes.Repeat([]byte{fill}, tsPacketSize)
+	p := bytes.Repeat([]byte{fill}, tsutil.PacketSize)
 	p[0], p[1], p[2], p[3] = 0x47, byte(pid>>8)&0x1f, byte(pid), 0x10
 	if afLen >= 0 {
 		p[3] = 0x30
@@ -144,8 +146,8 @@ func TestRotationMarksNothing(t *testing.T) {
 	}
 	first := b.FilePath()
 	var data []byte
-	for len(data) < indexSampleInterval+50*tsPacketSize {
-		data = append(data, tsPacket(uint16(0x100+len(data)/tsPacketSize%3), 7, true, 'x')...)
+	for len(data) < indexSampleInterval+50*tsutil.PacketSize {
+		data = append(data, tsPacket(uint16(0x100+len(data)/tsutil.PacketSize%3), 7, true, 'x')...)
 	}
 	b.Write(append([]byte(nil), data...))
 	stopDrained(b)

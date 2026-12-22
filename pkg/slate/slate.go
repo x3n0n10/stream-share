@@ -34,7 +34,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/lucasduport/stream-share/pkg/utils"
 )
@@ -48,12 +47,12 @@ const (
 	MuxRateBitsPerSec = 2_000_000
 
 	genTimeout    = 60 * time.Second
-	messageWidth  = 44 // characters per wrapped message line
-	maxMsgLines   = 2
+	errorWidth    = 960 // pixels; keeps text off the bright end of the beams
 	maxFieldChars = 96
 )
 
-// fontCandidates are the usual locations of DejaVu Sans. The Alpine path comes
+// fontCandidates are the usual locations of DejaVu Sans, used for names the
+// branded fonts have no characters for. The Alpine path comes
 // first because that is what the shipped image installs (ttf-dejavu), but the
 // binary is also run directly during development, where the distro layout
 // differs — hardcoding one path would silently disable slates there.
@@ -113,6 +112,10 @@ func (g *Generator) lockKey(key string) func() {
 // or cannot render, Available() reports false and callers fall back to their
 // previous behavior.
 func New(dir string) *Generator {
+	// Absolute, because ffmpeg runs inside dir (see runFFmpeg).
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
 	g := &Generator{dir: dir}
 
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
@@ -168,6 +171,9 @@ func (g *Generator) cached(key, ext string, render func(out string) error) (stri
 	if err := os.MkdirAll(g.dir, 0o755); err != nil {
 		return "", fmt.Errorf("slate: mkdir %s: %w", g.dir, err)
 	}
+	if err := writeAssets(g.dir); err != nil {
+		return "", fmt.Errorf("slate: write assets: %w", err)
+	}
 	if err := render(out); err != nil {
 		// Never leave a partial file behind — it would be served as a valid clip.
 		_ = os.Remove(out)
@@ -177,11 +183,14 @@ func (g *Generator) cached(key, ext string, render func(out string) error) (stri
 	return out, nil
 }
 
-// runFFmpeg runs ffmpeg with args under the generation timeout.
-func runFFmpeg(args []string) error {
+// runFFmpeg runs ffmpeg with args under the generation timeout. It runs in the
+// cache dir so filters name fonts without a path, which would need escaping.
+func (g *Generator) runFFmpeg(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), genTimeout)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd.Dir = g.dir
+	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("slate: ffmpeg failed: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
@@ -221,25 +230,29 @@ func PruneCache(dir string, maxAge time.Duration) (int, error) {
 // render shells out to ffmpeg. Arguments are passed as a slice (never through a
 // shell) and every interpolated string has been sanitized by the caller.
 func (g *Generator) render(out, code, meaning, message, channel string) error {
-	args := []string{
-		"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=c=0x101010:s=1280x720:r=25:d=%d", ClipSeconds),
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-y"}, backgroundInputs...)
+	args = append(args,
 		"-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-		"-vf", buildFilter(code, meaning, message, channel),
+		// Players assume BT.709 for HD; without this the greens shift.
+		// The picture is composed once and then repeated.
+		"-filter_complex", background(false)+","+buildFilter(code, meaning, message, channel)+
+			",scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1,fps=25[v]",
+		"-map", "[v]", "-map", "3:a",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
-		"-pix_fmt", "yuv420p", "-g", "25", "-b:v", "800k",
+		"-g", "25", "-b:v", "800k",
 		"-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
 		"-shortest", "-t", fmt.Sprintf("%d", ClipSeconds),
 		"-f", "mpegts", "-muxrate", fmt.Sprintf("%d", MuxRateBitsPerSec),
 		out,
-	}
+	)
 
-	return runFFmpeg(args)
+	return g.runFFmpeg(args)
 }
 
-// buildFilter assembles the drawtext chain. The layout is computed from the
-// lines that actually have content, so a missing code or meaning does not leave
-// a gap and the block stays vertically centred.
+// buildFilter assembles the drawtext chain: error code, meaning and message as
+// one block centred vertically, the channel at the bottom. Empty fields take no
+// space.
 //
 // Every field is sanitized here rather than trusting the caller: this is the
 // only place text becomes filter syntax, so making it safe by construction means
@@ -249,55 +262,39 @@ func buildFilter(code, meaning, message, channel string) string {
 	code, meaning = sanitize(code), sanitize(meaning)
 	message, channel = sanitize(message), sanitize(channel)
 
-	type line struct {
-		text  string
-		size  int
-		color string
+	label, headline := "", meaning
+	if code != "" {
+		label = "Error " + code
+	}
+	if headline == "" {
+		label, headline = "", label
+	}
+	if headline == "" && message == "" && channel == "" {
+		headline = "Stream unavailable"
 	}
 
-	var lines []line
+	const gap, centreY, channelY = 14, 372, 622
+	var blocks []block
+	total := -gap
+	for _, b := range []block{
+		layout(label, fontLabel, colorAccent, errorWidth, 1, 34),
+		layout(headline, fontDisplay, colorText, errorWidth, 2, 104, 84, 68),
+		layout(message, fontBody, colorMuted, errorWidth, 2, 36),
+	} {
+		if len(b.lines) > 0 {
+			blocks = append(blocks, b)
+			total += b.height() + gap
+		}
+	}
 
-	if headline := joinHeadline(code, meaning); headline != "" {
-		lines = append(lines, line{text: headline, size: 48, color: "white"})
+	var filters []string
+	y := centreY - total/2
+	for _, b := range blocks {
+		filters = append(filters, b.draw(textX, y)...)
+		y += b.height() + gap
 	}
-	for _, msgLine := range wrap(message, messageWidth, maxMsgLines) {
-		lines = append(lines, line{text: msgLine, size: 32, color: "0xBBBBBB"})
-	}
-	if channel != "" {
-		lines = append(lines, line{text: channel, size: 26, color: "0x777777"})
-	}
-	if len(lines) == 0 {
-		lines = append(lines, line{text: "Stream unavailable", size: 48, color: "white"})
-	}
-
-	// Vertical layout: stack the lines around the centre with a little extra
-	// padding after the headline and before the channel.
-	const lineGap = 58
-	totalHeight := (len(lines) - 1) * lineGap
-	y := -totalHeight / 2
-
-	font := fontFile()
-	filters := make([]string, 0, len(lines))
-	for _, l := range lines {
-		filters = append(filters, fmt.Sprintf(
-			"drawtext=fontfile=%s:text='%s':fontcolor=%s:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2%+d",
-			font, l.text, l.color, l.size, y,
-		))
-		y += lineGap
-	}
+	filters = append(filters, layout(channel, fontMedium, colorText, errorWidth, 1, 30).draw(textX, channelY)...)
 	return strings.Join(filters, ",")
-}
-
-// joinHeadline renders "Error 403 - Forbidden", dropping either half when empty.
-func joinHeadline(code, meaning string) string {
-	switch {
-	case code != "" && meaning != "":
-		return "Error " + code + " - " + meaning
-	case code != "":
-		return "Error " + code
-	default:
-		return meaning
-	}
 }
 
 // safePunct are ASCII punctuation characters that carry no meaning to ffmpeg's
@@ -363,26 +360,18 @@ func truncateRunes(s string, n int) string {
 	return strings.TrimSpace(string(r[:n]))
 }
 
-// wrap splits text into at most maxLines lines of at most width characters,
-// breaking on spaces. The final line is ellipsised if text remains. Widths are
-// measured in runes so accented and Cyrillic names wrap at the right place
-// instead of far too early.
-func wrap(text string, width, maxLines int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-
-	words := strings.Fields(text)
-	lines := make([]string, 0, maxLines)
+// wrap splits text into at most maxLines lines for which fits is true, breaking
+// on spaces. The final line is ellipsised if text remains.
+func wrap(text string, maxLines int, fits func(string) bool) []string {
+	var lines []string
 	current := ""
 
-	for _, w := range words {
+	for _, w := range strings.Fields(text) {
 		candidate := w
 		if current != "" {
 			candidate = current + " " + w
 		}
-		if utf8.RuneCountInString(candidate) <= width {
+		if fits(candidate) {
 			current = candidate
 			continue
 		}
@@ -392,32 +381,26 @@ func wrap(text string, width, maxLines int) []string {
 			lines = append(lines, current)
 		}
 		if len(lines) == maxLines {
-			return ellipsise(lines, width)
+			lines[maxLines-1] = shorten(lines[maxLines-1], "...", fits)
+			return lines
 		}
-		// A single word longer than the width would loop forever otherwise.
-		current = truncateRunes(w, width)
+		// A single word longer than the line would loop forever otherwise.
+		current = shorten(w, "", fits)
 	}
 
-	if current != "" && len(lines) < maxLines {
+	if current != "" {
 		lines = append(lines, current)
-	} else if current != "" {
-		return ellipsise(lines, width)
 	}
 	return lines
 }
 
-// ellipsise marks the last line as truncated, making room for the ellipsis so
-// the line still fits. Measured in runes, like wrap.
-func ellipsise(lines []string, width int) []string {
-	if len(lines) == 0 {
-		return lines
+// shorten cuts s, by runes, until it fits with suffix appended.
+func shorten(s, suffix string, fits func(string) bool) string {
+	r := []rune(s)
+	for len(r) > 1 && !fits(string(r)+suffix) {
+		r = r[:len(r)-1]
 	}
-	last := lines[len(lines)-1]
-	if utf8.RuneCountInString(last)+3 > width && width > 3 {
-		last = truncateRunes(last, width-3)
-	}
-	lines[len(lines)-1] = last + "..."
-	return lines
+	return strings.TrimSpace(string(r)) + suffix
 }
 
 // hashView keys the cache on exactly what will be rendered.
@@ -425,8 +408,8 @@ func hashView(code, meaning, message, channel string) string {
 	return hashParts(code, meaning, message, channel)
 }
 
-// hashParts keys the cache on the "|"-joined parts.
+// hashParts keys the cache on the design and the "|"-joined parts.
 func hashParts(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	sum := sha256.Sum256([]byte(designVersion + "|" + strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])[:16]
 }

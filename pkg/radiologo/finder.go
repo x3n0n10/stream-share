@@ -106,7 +106,7 @@ func (f *Finder) lookup(key, name, providerURL string, onFound func(string)) {
 	if ok {
 		sum := sha1.Sum([]byte(key))
 		path = filepath.Join(f.dir, hex.EncodeToString(sum[:])+".img")
-		if err := writeAtomic(path, img); err != nil {
+		if err := utils.WriteFileAtomic(path, img); err != nil {
 			utils.WarnLog("Radio logo: cannot store %s (%v)", path, err)
 			path = ""
 		}
@@ -130,28 +130,9 @@ func (f *Finder) record(key string, e entry) {
 	f.cache[key] = e
 	data, _ := json.Marshal(f.cache)
 	f.mu.Unlock()
-	if err := writeAtomic(filepath.Join(f.dir, cacheFile), data); err != nil {
+	if err := utils.WriteFileAtomic(filepath.Join(f.dir, cacheFile), data); err != nil {
 		utils.WarnLog("Radio logo: cannot store the cache (%v)", err)
 	}
-}
-
-func writeAtomic(path string, data []byte) error {
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
 }
 
 func (f *Finder) get(rawURL string, limit int64) ([]byte, error) {

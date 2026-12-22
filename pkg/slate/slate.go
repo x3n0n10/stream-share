@@ -48,7 +48,7 @@ const (
 
 	genTimeout    = 60 * time.Second
 	errorWidth    = 960 // pixels; keeps text off the bright end of the beams
-	maxFieldChars = 96
+	maxFieldChars = 250 // more than fits on a slate, so layout does the visible cut, with an ellipsis
 )
 
 // fontCandidates are the usual locations of DejaVu Sans, used for names the
@@ -279,7 +279,7 @@ func buildFilter(code, meaning, message, channel string) string {
 	for _, b := range []block{
 		layout(label, fontLabel, colorAccent, errorWidth, 1, 34),
 		layout(headline, fontDisplay, colorText, errorWidth, 2, 104, 84, 68),
-		layout(message, fontBody, colorMuted, errorWidth, 2, 36),
+		layout(message, fontBody, colorMuted, errorWidth, 3, 36),
 	} {
 		if len(b.lines) > 0 {
 			blocks = append(blocks, b)

@@ -258,6 +258,14 @@ func TestLayoutFits(t *testing.T) {
 	}
 }
 
+// A message too long for the slate must show that it was cut.
+func TestLongMessageEndsInEllipsis(t *testing.T) {
+	f := buildFilter("503", "Service Unavailable", strings.Repeat("try again later ", 40), "")
+	if !strings.Contains(f, "...':") {
+		t.Fatalf("message cut without an ellipsis: %s", f)
+	}
+}
+
 // Names the branded font cannot draw switch to DejaVu instead of showing boxes.
 func TestFaceFallback(t *testing.T) {
 	for _, s := range []string{"Télé Monte Carlo", "Спорт 1", "ΕΡΤ 1", "Kanal İstanbul"} {

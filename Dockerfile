@@ -27,8 +27,8 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # Install CA certificates for runtime HTTPS, and ffmpeg (for ffprobe, used by
 # the optional live-stream technical-info probe; see STREAM_TECH_PROBE_ENABLED,
 # and for rendering the on-screen error slate; see ERROR_SLATE_ENABLED).
-# ttf-dejavu supplies the font the slate's drawtext filter needs — without it
-# slates are skipped and failed streams drop as they did before.
+# ttf-dejavu supplies the slate's fallback font, for characters the embedded
+# fonts lack — without it slates are skipped and failed streams drop as they did before.
 RUN apk add --no-cache ca-certificates ffmpeg ttf-dejavu
 
 # Require ffmpeg >= 8.1.4 (upstream security fixes); fail the build otherwise.

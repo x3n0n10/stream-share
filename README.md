@@ -612,13 +612,19 @@ Even with the buffer disabled, when catchup is proxied to the provider, the star
 
 When a provider refuses or fails to answer, players give the viewer nothing useful — the picture freezes, or the connection closes with no explanation. Instead of dropping the stream, StreamShare can play a short generated clip that says what went wrong, and keep retrying the provider behind it.
 
-The slate shows three things: the error code, its official meaning, and a message you control.
+The slate shows the error code, its official meaning, a message you control and the channel, in the StreamShare look:
 
 ```
-              Error 456 - Connection Limit
-          All provider connections are in use.
-                      NL Sport 1
+  StreamShare
+
+  Error 456
+  Connection Limit
+  All provider connections are in use.
+
+  NL Sport 1
 ```
+
+The green beams in the background sit in a slightly different place on each rendered slate.
 
 ### How It Works
 
@@ -630,7 +636,7 @@ The slate shows three things: the error code, its official meaning, and a messag
 Behavior:
 - Catchup the provider cannot serve gets a slate too: `NO_RECORDING` when it has no recording for that time (its 404), otherwise the slate for its error. The slate repeats until the viewer leaves or the retry budget runs out; there is nothing to retry.
 - Applies to **live and timeshift** streams only. Movies and series are served over HTTP byte ranges, where injecting a clip would corrupt the response, so they are untouched.
-- Requires `ffmpeg` and the DejaVu font, both present in the Docker image. If either is missing the feature quietly disables itself and streams drop exactly as before — so upgrading is safe and downgrading loses nothing.
+- Requires `ffmpeg` and the DejaVu font (used for characters the built-in fonts lack), both present in the Docker image. If either is missing the feature quietly disables itself and streams drop exactly as before — so upgrading is safe and downgrading loses nothing.
 - Resuming live video after a slate is a stream discontinuity. Most players re-sync on it, but behavior varies by player.
 
 ### Configuration

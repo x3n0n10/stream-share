@@ -123,11 +123,15 @@ func TestSanitizeProducesValidUTF8(t *testing.T) {
 	}
 }
 
+func maxRunes(n int) func(string) bool {
+	return func(s string) bool { return utf8.RuneCountInString(s) <= n }
+}
+
 // TestWrapCountsRunesNotBytes: a Cyrillic line is twice as many bytes as runes,
 // so byte-based wrapping would break it at half the intended width.
 func TestWrapCountsRunesNotBytes(t *testing.T) {
 	line := "Спорт Спорт" // 11 runes, 20 bytes
-	got := wrap(line, 12, 2)
+	got := wrap(line, 2, maxRunes(12))
 	if len(got) != 1 {
 		t.Fatalf("wrap(%q, 12) = %#v, want a single line (11 runes fits)", line, got)
 	}
@@ -157,7 +161,7 @@ func TestWrap(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := wrap(tc.in, tc.width, tc.max)
+			got := wrap(tc.in, tc.max, maxRunes(tc.width))
 			if len(got) != len(tc.want) {
 				t.Fatalf("wrap(%q) = %#v, want %#v", tc.in, got, tc.want)
 			}
@@ -173,7 +177,7 @@ func TestWrap(t *testing.T) {
 // TestWrapRespectsMaxLines guards the ellipsis path and, more importantly, that
 // wrap terminates on input far longer than the budget.
 func TestWrapRespectsMaxLines(t *testing.T) {
-	got := wrap(strings.Repeat("word ", 200), 20, 2)
+	got := wrap(strings.Repeat("word ", 200), 2, maxRunes(20))
 	if len(got) > 2 {
 		t.Fatalf("wrap returned %d lines, want <= 2", len(got))
 	}
@@ -185,7 +189,7 @@ func TestWrapRespectsMaxLines(t *testing.T) {
 // TestWrapSingleLongWordTerminates covers the pathological case of a token
 // longer than the whole line width, which a naive loop would spin on forever.
 func TestWrapSingleLongWordTerminates(t *testing.T) {
-	got := wrap(strings.Repeat("x", 500), 20, 2)
+	got := wrap(strings.Repeat("x", 500), 2, maxRunes(20))
 	if len(got) == 0 || len(got) > 2 {
 		t.Fatalf("wrap returned %d lines, want 1..2", len(got))
 	}
@@ -196,31 +200,22 @@ func TestWrapSingleLongWordTerminates(t *testing.T) {
 	}
 }
 
-func TestJoinHeadline(t *testing.T) {
-	cases := []struct{ code, meaning, want string }{
-		{"403", "Forbidden", "Error 403 - Forbidden"},
-		{"403", "", "Error 403"},
-		{"", "Timed Out", "Timed Out"},
-		{"", "", ""},
-	}
-	for _, tc := range cases {
-		if got := joinHeadline(tc.code, tc.meaning); got != tc.want {
-			t.Fatalf("joinHeadline(%q,%q) = %q, want %q", tc.code, tc.meaning, got, tc.want)
-		}
-	}
-}
-
 // TestBuildFilterOmitsEmptyFields checks the layout collapses rather than
 // leaving a blank line when there is no code/meaning or no channel.
 func TestBuildFilterOmitsEmptyFields(t *testing.T) {
 	full := buildFilter("403", "Forbidden", "Denied by provider.", "Sport 1")
-	if want := strings.Count(full, "drawtext="); want != 3 {
-		t.Fatalf("full slate produced %d drawtext filters, want 3", want)
+	if want := strings.Count(full, "drawtext="); want != 4 {
+		t.Fatalf("full slate produced %d drawtext filters, want 4", want)
 	}
 
 	minimal := buildFilter("", "", "Denied by provider.", "")
 	if got := strings.Count(minimal, "drawtext="); got != 1 {
 		t.Fatalf("minimal slate produced %d drawtext filters, want 1", got)
+	}
+
+	// Without a meaning, the code is the headline, not a label above nothing.
+	if f := buildFilter("403", "", "", ""); strings.Count(f, "drawtext=") != 1 || !strings.Contains(f, "text='Error 403':fontcolor="+colorText) {
+		t.Fatalf("code-only slate: %q", f)
 	}
 
 	// A slate with nothing at all still has to render something.
@@ -241,6 +236,45 @@ func TestBuildFilterQuotingIsBalanced(t *testing.T) {
 		if strings.Contains(f, bad) {
 			t.Fatalf("filter contains unsanitized %q: %q", bad, f)
 		}
+	}
+}
+
+// Text must stay inside its column at every length, in capitals too.
+func TestLayoutFits(t *testing.T) {
+	for _, name := range []string{"X", "Connection Limit", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+		strings.Repeat("BIG WORDS ", 9), "Harbour Radio"} {
+		b := layout(name, fontDisplay, colorText, cardNameWidth, cardNameLines, 104, 84, 68, 56)
+		if len(b.lines) == 0 || len(b.lines) > cardNameLines {
+			t.Fatalf("%q: %d lines", name, len(b.lines))
+		}
+		for _, l := range b.lines {
+			if w, _ := b.face.width(l, b.size); w > cardNameWidth {
+				t.Fatalf("%q: line %q is %d px wide", name, l, w)
+			}
+		}
+	}
+	if b := layout("Harbour Radio", fontDisplay, colorText, cardNameWidth, cardNameLines, 104, 84); b.size != 104 {
+		t.Fatalf("short name shrunk to %d", b.size)
+	}
+}
+
+// A message too long for the slate must show that it was cut.
+func TestLongMessageEndsInEllipsis(t *testing.T) {
+	f := buildFilter("503", "Service Unavailable", strings.Repeat("try again later ", 40), "")
+	if !strings.Contains(f, "...':") {
+		t.Fatalf("message cut without an ellipsis: %s", f)
+	}
+}
+
+// Names the branded font cannot draw switch to DejaVu instead of showing boxes.
+func TestFaceFallback(t *testing.T) {
+	for _, s := range []string{"Télé Monte Carlo", "Спорт 1", "ΕΡΤ 1", "Kanal İstanbul"} {
+		if f := faceFor(fontDisplay, s); f.path != fontDisplay {
+			t.Errorf("%q drawn with %s", s, f.path)
+		}
+	}
+	if f := faceFor(fontDisplay, "NL ★ Sport 1"); f.path != fontFile() {
+		t.Errorf("star drawn with %s", f.path)
 	}
 }
 

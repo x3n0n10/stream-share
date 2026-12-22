@@ -205,6 +205,11 @@ golang.org/x/crypto/internal/poly1305
 golang.org/x/crypto/nacl/secretbox
 golang.org/x/crypto/salsa20/salsa
 golang.org/x/crypto/sha3
+# golang.org/x/image v0.48.0
+## explicit; go 1.26.0
+golang.org/x/image/font
+golang.org/x/image/font/sfnt
+golang.org/x/image/math/fixed
 # golang.org/x/net v0.64.0
 ## explicit; go 1.26.0
 golang.org/x/net/html
@@ -222,6 +227,10 @@ golang.org/x/sys/cpu
 golang.org/x/sys/unix
 # golang.org/x/text v0.44.0
 ## explicit; go 1.26.0
+golang.org/x/text/encoding
+golang.org/x/text/encoding/charmap
+golang.org/x/text/encoding/internal
+golang.org/x/text/encoding/internal/identifier
 golang.org/x/text/internal/language
 golang.org/x/text/internal/language/compact
 golang.org/x/text/internal/tag

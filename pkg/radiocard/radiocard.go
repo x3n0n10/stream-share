@@ -22,6 +22,7 @@ package radiocard
 
 import (
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"sync"
@@ -57,7 +58,7 @@ const queueLen = 64
 var (
 	command       = exec.Command
 	frameInterval = time.Second
-	flipInterval  = 5 * time.Minute // burn-in guard: logo and name swap places
+	flipInterval  = 5 * time.Minute // burn-in guard: everything on the card moves
 )
 
 // ffmpegArgs: TS on stdin, JPEG stills on fd 3, out a 1 fps H.264 + copied audio TS.
@@ -104,7 +105,9 @@ type transform struct {
 
 	picMu sync.Mutex
 	logo  string
-	pics  [2][]byte // normal, flipped; nil = not rendered yet
+	pic   []byte // current picture
+	flip  int    // flip count pic belongs to
+	first int    // random card variant to start from
 }
 
 const (
@@ -192,7 +195,8 @@ func (t *transform) Close() {
 func (t *transform) start() (err error) {
 	t.picMu.Lock()
 	t.logo = t.logos.Logo(t.id, t.info.Name, t.info.LogoURL, t.logoFound) // "" = generic icon until onFound
-	err = t.renderLocked(0)
+	t.first = 2 * rand.IntN(100)                                          // even: start with the unmirrored card
+	err = t.renderLocked()
 	t.picMu.Unlock()
 	if err != nil {
 		return err
@@ -253,7 +257,7 @@ func (t *transform) pictureLoop(pw *os.File) {
 	began, tick := time.Now(), time.NewTicker(frameInterval)
 	defer tick.Stop()
 	for {
-		if _, err := pw.Write(t.picture(int(time.Since(began)/flipInterval) % 2)); err != nil {
+		if _, err := pw.Write(t.picture(int(time.Since(began) / flipInterval))); err != nil {
 			t.giveUp("ffmpeg picture input: " + err.Error())
 			return
 		}
@@ -287,20 +291,21 @@ func (t *transform) readLoop(stdout io.Reader) {
 	}
 }
 
-// picture returns card variant v (1 = flipped), rendering it on first use;
-// a flipped card that fails to render falls back to the normal one.
-func (t *transform) picture(v int) []byte {
+// picture returns the card after n flips. Each flip mirrors it
+// and takes another background. If it fails to render, the previous card stays up.
+func (t *transform) picture(n int) []byte {
 	t.picMu.Lock()
 	defer t.picMu.Unlock()
-	if t.pics[v] == nil && t.renderLocked(v) != nil {
-		return t.pics[0]
+	if n != t.flip {
+		t.flip = n
+		_ = t.renderLocked()
 	}
-	return t.pics[v]
+	return t.pic
 }
 
-// renderLocked renders and reads card variant v (1 = flipped) into pics[v].
-func (t *transform) renderLocked(v int) error {
-	p, err := t.cards.CardImage(slate.Card{Name: t.name, LogoPath: t.logo, Flipped: v == 1})
+// renderLocked renders the card for the current flip and logo into pic.
+func (t *transform) renderLocked() error {
+	p, err := t.cards.CardImage(slate.Card{Name: t.name, LogoPath: t.logo, Variant: t.first + t.flip})
 	if err != nil {
 		return err
 	}
@@ -308,19 +313,17 @@ func (t *transform) renderLocked(v int) error {
 	if err != nil {
 		return err
 	}
-	t.pics[v] = b
+	t.pic = b
 	return nil
 }
 
-// logoFound swaps in the logo card; the flipped variant re-renders on use.
+// logoFound swaps in the logo card.
 func (t *transform) logoFound(path string) {
 	t.picMu.Lock()
 	defer t.picMu.Unlock()
 	old := t.logo
 	t.logo = path
-	if t.renderLocked(0) != nil {
+	if t.renderLocked() != nil {
 		t.logo = old
-		return
 	}
-	t.pics[1] = nil
 }

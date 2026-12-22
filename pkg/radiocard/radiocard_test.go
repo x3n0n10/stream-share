@@ -19,15 +19,20 @@ import (
 type fakeCards struct {
 	dir   string
 	calls atomic.Int32
+
+	variants sync.Map // card variants asked for
 }
 
 func (f *fakeCards) Available() bool { return true }
 func (f *fakeCards) CardImage(c slate.Card) (string, error) {
 	f.calls.Add(1)
+	f.variants.Store(c.Variant, true)
 	p := filepath.Join(f.dir, fmt.Sprintf("card-%d.jpg", f.calls.Load()))
 	return p, os.WriteFile(p, []byte(cardBytes(c)), 0o644)
 }
-func cardBytes(c slate.Card) string { return fmt.Sprintf("[%s|%s|%v]", c.Name, c.LogoPath, c.Flipped) }
+func cardBytes(c slate.Card) string {
+	return fmt.Sprintf("[%s|%s|%v]", c.Name, c.LogoPath, c.Variant%2 == 1)
+}
 
 type fakeLogos struct {
 	mu      sync.Mutex
@@ -176,16 +181,22 @@ func TestRadioFlipsEveryInterval(t *testing.T) {
 	t.Cleanup(func() { frameInterval, flipInterval = time.Second, 5*time.Minute })
 	// fd 4 keeps the stdin pipe open: "<&3" replaces cat's stdin.
 	fakeFFmpeg(t, `exec 4<&0; exec cat <&3 >`+frames)
-	tr, _, _, _ := newRadio(t, radioInfo)
+	tr, _, cards, _ := newRadio(t, radioInfo)
 	tr.Write([]byte("x"))
 	normal := cardBytes(slate.Card{Name: "Radio Example FM"})
-	flipped := cardBytes(slate.Card{Name: "Radio Example FM", Flipped: true})
+	flipped := cardBytes(slate.Card{Name: "Radio Example FM", Variant: 1})
 	waitFor(t, 3*time.Second, func() bool {
 		b, _ := os.ReadFile(frames)
 		s := string(b)
 		i := strings.Index(s, flipped)
 		return i >= 0 && strings.Contains(s[i:], normal) && strings.Index(s, normal) < i
 	})
+	// Back on the normal side is a third picture, not the first one again.
+	n := 0
+	cards.variants.Range(func(_, _ any) bool { n++; return true })
+	if n < 3 {
+		t.Fatalf("%d backgrounds after two flips, want 3", n)
+	}
 }
 
 func liveInfo(string) Info { return Info{Name: "Channel X"} }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,6 +95,45 @@ func TestRadioOutputIsFfmpegOutput(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return s.String() == "FFOUT" })
 }
 
+// A provider sends its first seconds of audio at once, in many small chunks.
+// They must all wait for ffmpeg to start, and the picture must follow at once:
+// ffmpeg used to probe its inputs for five seconds or more first.
+func TestRadioStartsOnBurst(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	audio, jpg := filepath.Join(dir, "a.ts"), filepath.Join(dir, "c.jpg")
+	for _, args := range [][]string{
+		{"-f", "lavfi", "-i", "sine=440", "-t", "2", "-c:a", "aac", "-b:a", "128k", "-f", "mpegts", audio},
+		{"-f", "lavfi", "-i", "color=c=green:s=1280x720", "-frames:v", "1", jpg},
+	} {
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	in, err := os.ReadFile(audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sink{}
+	tr := Factory(fileCards(jpg), &fakeLogos{}, radioInfo)("7", "live", s.emit)
+	t.Cleanup(tr.Close)
+	n := 0
+	for chunk := range slices.Chunk(in, tsutil.PacketSize) {
+		if n++; !tr.Write(chunk) {
+			t.Fatalf("gave up at chunk %d", n)
+		}
+	}
+	waitFor(t, 3*time.Second, func() bool { return len(s.String()) > 0 })
+}
+
+// fileCards serves one existing picture.
+type fileCards string
+
+func (fileCards) Available() bool                        { return true }
+func (f fileCards) CardImage(slate.Card) (string, error) { return string(f), nil }
+
 func TestRadioGivesUpOnExit(t *testing.T) {
 	fakeFFmpeg(t, `head -c 1024 >/dev/null; exit 1`)
 	tr, _, _, _ := newRadio(t, radioInfo)
@@ -103,19 +143,17 @@ func TestRadioGivesUpOnExit(t *testing.T) {
 
 func TestRadioWriteNeverBlocks(t *testing.T) {
 	fakeFFmpeg(t, `exec sleep 30`)
+	stallTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { stallTimeout = 10 * time.Second })
 	tr, _, _, _ := newRadio(t, radioInfo)
-	start, gaveUp := time.Now(), false
+	start := time.Now()
 	for i := 0; i < 100; i++ {
-		if !tr.Write(make([]byte, 64<<10)) {
-			gaveUp = true
-		}
+		tr.Write(make([]byte, 64<<10))
 	}
 	if d := time.Since(start); d > 100*time.Millisecond {
 		t.Fatalf("100 writes took %v", d)
 	}
-	if !gaveUp {
-		t.Fatal("full queue did not give up")
-	}
+	waitFor(t, 2*time.Second, func() bool { return !tr.Write([]byte("x")) }) // stuck: gives up
 	done := make(chan struct{})
 	go func() { tr.Close(); close(done) }()
 	select {
@@ -155,8 +193,6 @@ func TestRadioWriteNotBlockedByEmit(t *testing.T) {
 
 func TestRadioPictureSwitch(t *testing.T) {
 	frames := filepath.Join(t.TempDir(), "frames")
-	frameInterval = 10 * time.Millisecond
-	t.Cleanup(func() { frameInterval = time.Second })
 	// fd 4 keeps the stdin pipe open: "<&3" replaces cat's stdin.
 	fakeFFmpeg(t, `exec 4<&0; exec cat <&3 >`+frames)
 	tr, _, cards, logos := newRadio(t, radioInfo)
@@ -177,8 +213,8 @@ func TestRadioPictureSwitch(t *testing.T) {
 
 func TestRadioFlipsEveryInterval(t *testing.T) {
 	frames := filepath.Join(t.TempDir(), "frames")
-	frameInterval, flipInterval = 10*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { frameInterval, flipInterval = time.Second, 5*time.Minute })
+	flipInterval = 50 * time.Millisecond
+	t.Cleanup(func() { flipInterval = 5 * time.Minute })
 	// fd 4 keeps the stdin pipe open: "<&3" replaces cat's stdin.
 	fakeFFmpeg(t, `exec 4<&0; exec cat <&3 >`+frames)
 	tr, _, cards, _ := newRadio(t, radioInfo)

@@ -53,18 +53,22 @@ type Logos interface {
 	Logo(key, name, providerURL string, onFound func(string)) string
 }
 
-const queueLen = 64
+// queueLen is the chunks held while ffmpeg starts: a provider's opening burst
+// can come in hundreds of small ones. A stuck ffmpeg is caught by stallTimeout instead.
+const queueLen = 4096
 
 var (
-	command       = exec.Command
-	frameInterval = time.Second
-	flipInterval  = 5 * time.Minute // burn-in guard: everything on the card moves
+	command      = exec.Command
+	stallTimeout = 10 * time.Second
+	flipInterval = 5 * time.Minute // burn-in guard: everything on the card moves
 )
 
 // ffmpegArgs: TS on stdin, JPEG stills on fd 3, out a 1 fps H.264 + copied audio TS.
+// The probe limits matter: by default ffmpeg studies each live input for five
+// seconds or more before it puts out anything.
 var ffmpegArgs = []string{"-hide_banner", "-loglevel", "error", "-nostdin",
-	"-f", "mpegts", "-i", "pipe:0",
-	"-f", "image2pipe", "-framerate", "1", "-i", "pipe:3",
+	"-analyzeduration", "1M", "-f", "mpegts", "-i", "pipe:0",
+	"-probesize", "32", "-analyzeduration", "0", "-f", "image2pipe", "-framerate", "1", "-i", "pipe:3",
 	"-map", "1:v", "-map", "0:a", "-c:a", "copy",
 	"-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage,zerolatency", "-pix_fmt", "yuv420p",
 	"-g", "1", "-r", "1", "-f", "mpegts", "pipe:1"}
@@ -78,7 +82,7 @@ func Factory(cards Cards, logos Logos, info func(streamID string) Info) session.
 		}
 		// info is resolved on the first Write: the factory runs under the session lock.
 		return &transform{cards: cards, logos: logos, id: streamID, lookup: info,
-			emit: emit, probe: new(tsutil.PMTProbe), queue: make(chan []byte, queueLen), stop: make(chan struct{})}
+			emit: emit, probe: new(tsutil.PMTProbe), stop: make(chan struct{})}
 	}
 }
 
@@ -228,6 +232,7 @@ func (t *transform) start() (err error) {
 		return err
 	}
 	t.cmd = cmd
+	t.queue = make(chan []byte, queueLen)
 	t.wg.Add(3)
 	go t.writeLoop(stdin)
 	go t.pictureLoop(pw)
@@ -243,7 +248,10 @@ func (t *transform) writeLoop(stdin io.WriteCloser) {
 		case <-t.stop:
 			return
 		case b := <-t.queue:
-			if _, err := stdin.Write(b); err != nil {
+			stuck := time.AfterFunc(stallTimeout, func() { t.giveUp("ffmpeg is stuck") })
+			_, err := stdin.Write(b)
+			stuck.Stop()
+			if err != nil {
 				t.giveUp("ffmpeg input: " + err.Error())
 				return
 			}
@@ -251,11 +259,12 @@ func (t *transform) writeLoop(stdin io.WriteCloser) {
 	}
 }
 
+// pictureLoop offers pictures without pacing them: ffmpeg takes one per second
+// of audio, so a burst of audio goes straight through to the player.
 func (t *transform) pictureLoop(pw *os.File) {
 	defer t.wg.Done()
 	defer func() { _ = pw.Close() }()
-	began, tick := time.Now(), time.NewTicker(frameInterval)
-	defer tick.Stop()
+	began := time.Now()
 	for {
 		if _, err := pw.Write(t.picture(int(time.Since(began) / flipInterval))); err != nil {
 			t.giveUp("ffmpeg picture input: " + err.Error())
@@ -264,7 +273,7 @@ func (t *transform) pictureLoop(pw *os.File) {
 		select {
 		case <-t.stop:
 			return
-		case <-tick.C:
+		default:
 		}
 	}
 }

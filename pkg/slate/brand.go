@@ -24,6 +24,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -43,7 +44,7 @@ var assetFS embed.FS
 
 // designVersion is part of every cache key. Bump it when the look changes, or
 // viewers keep getting cached slates in the old look.
-const designVersion = "2"
+const designVersion = "3"
 
 const (
 	fontDisplay = "Manrope-800.ttf"
@@ -55,7 +56,7 @@ const (
 	colorMuted  = "0xC3D3C8"
 	colorAccent = "0x9BF89F"
 
-	// Left edge of the text column and the StreamShare logo above it.
+	// Left edge of the text column.
 	textX        = 80
 	flippedTextX = 568
 )
@@ -64,13 +65,14 @@ const (
 var backgroundInputs = []string{"-i", "beams.png", "-i", "shade.png", "-i", "brand.png"}
 
 // background returns the graph for the logo over a random part of the beams, so
-// no two renders look quite the same. Flipped mirrors all but the logo itself.
+// no two renders look quite the same. The logo sits above the
+// text; flipped mirrors the beams and centres the logo on the screen.
 func background(flipped bool) string {
-	flip, x := "", textX
+	flip, x := "", strconv.Itoa(textX)
 	if flipped {
-		flip, x = ",hflip", flippedTextX
+		flip, x = ",hflip", "(W-w)/2"
 	}
-	return fmt.Sprintf("[0]crop=1280:720:(iw-1280)*%.3f:(ih-720)*%.3f[beams];[beams][1]overlay=format=auto%s[bg];[bg][2]overlay=%d:64:format=auto",
+	return fmt.Sprintf("[0]crop=1280:720:(iw-1280)*%.3f:(ih-720)*%.3f[beams];[beams][1]overlay=format=auto%s[bg];[bg][2]overlay=%s:64:format=auto",
 		rand.Float64(), rand.Float64(), flip, x)
 }
 

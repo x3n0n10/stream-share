@@ -366,7 +366,11 @@ func (c *Config) setupRadioCard() {
 	finder := radiologo.New(filepath.Join(utils.SlateCacheDir(), "radiologo"), &http.Client{Timeout: 10 * time.Second}, "")
 	finder.PreferRadioBrowser = c.RadioCardPreferRadioBrowser
 	c.sessionManager.SetTransformFactory(radiocard.Factory(gen, finder, c.radioInfo))
-	utils.InfoLog("Bootstrap: radio station cards ENABLED")
+	order := "provider icon first, then Radio Browser"
+	if c.RadioCardPreferRadioBrowser {
+		order = "Radio Browser first, then provider icon (RADIO_CARD_PREFER_RADIO_BROWSER)"
+	}
+	utils.InfoLog("Bootstrap: radio station cards ENABLED (logos: %s)", order)
 }
 
 // radioInfo describes a live stream from the cached catalog (never fetches).

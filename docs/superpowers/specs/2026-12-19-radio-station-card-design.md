@@ -145,16 +145,24 @@ Eligibility and the on/off check follow the existing `slateEligible` /
 
 - Own small package (e.g. `pkg/radiologo`): name cleanup, Radio Browser query,
   match check, logo download, cache.
-- Name cleanup: strip a 2-4 letter prefix before `|`, `:` or a spaced ` - `, or exactly 2
-  upper-case letters before a space (`XYZ 3` is not a prefix); the prefix is the
-  country hint, only a 2-letter code is sent (`UK` becomes `GB`), and a search
-  with a country is retried once without it. Names starting with `#` are
-  category headers and are never looked up.
-- Match on the normalised name (lower-case, accents folded, punctuation as
-  space; `radio`/`fm` are kept): an exact match wins, else a result starting
-  with the full name plus a space. If nothing is found, drop the last word and
-  query again down to 2 words; shortened queries accept exact matches only.
-  Results come ordered by votes and need a favicon.
+- Name cleanup: symbols become spaces, except punctuation inside a word, `&` and
+  `%`. A country code is taken off the front (2-4 letters before `|`, `:`, a
+  closing bracket or a spaced ` - `, or exactly 2 upper-case letters before a
+  space) and off the end (the same code again, or a known one), so
+  `[NL] EXAMPLE RADIO NL` becomes `EXAMPLE RADIO`. Only a 2-letter code is used
+  as country hint (`UK` becomes `GB`). Names starting with `#` are category
+  headers and are never looked up.
+- Radio Browser only searches for literal text. With a country hint the
+  country's whole station list is fetched (kept in memory for a day) and matched
+  here; without a hint, or without a match, a worldwide search is used.
+- Match, best first: the same name ignoring case, accents, punctuation and
+  spaces; the same name also ignoring `radio`/`fm` (at least 3 characters left);
+  a station starting with the full name plus a space. If nothing is found, drop
+  the last word and try again down to 2 words; shortened names accept the same
+  name only. Stations come ordered by votes and need a favicon; if a logo does
+  not download, the next match is tried (up to 8). PNG, JPEG, GIF and WebP work,
+  SVG does not.
+- A miss is kept for 7 days, but only for the same cleaned name.
 - Never waits on the start path: the lookup runs in the background; on a hit
   the running stream switches picture (see Card picture). Later plays start
   with the logo straight away.

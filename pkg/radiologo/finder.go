@@ -23,19 +23,31 @@ import (
 	"time"
 
 	"github.com/lucasduport/stream-share/pkg/utils"
+	_ "golang.org/x/image/webp"
 )
 
 const (
 	cacheFile = "radiologo.json"
 	maxBytes  = 1 << 20
 	maxDim    = 4096
-	missTTL   = 7 * 24 * time.Hour
-	mirrorDNS = "all.api.radio-browser.info"
+	maxTries  = 8 // different logos tried per lookup
+	listTTL   = 24 * time.Hour
+	// the largest country is about 8 MB
+	maxListBytes = 32 << 20
+	missTTL      = 7 * 24 * time.Hour
+	mirrorDNS    = "all.api.radio-browser.info"
 )
 
 type entry struct {
 	Path      string `json:"path,omitempty"`
 	MissUntil int64  `json:"miss_until,omitempty"` // unix seconds
+	MissName  string `json:"miss_name,omitempty"`  // cleaned name that missed; another name is looked up again
+}
+
+// countryList is a country's stations that have a favicon, most votes first.
+type countryList struct {
+	at       time.Time
+	stations []station
 }
 
 // Finder looks stations' logos up in the background and caches the result.
@@ -48,6 +60,8 @@ type Finder struct {
 	running map[string]bool
 	base    string // Radio Browser base URL; "" = resolve a mirror
 	fixed   bool   // base was given, never re-resolve
+	listMu  sync.Mutex
+	lists   map[string]countryList // by country code
 
 	// PreferRadioBrowser looks in Radio Browser first and uses the provider's
 	// icon only as a fallback. Set it before the first Logo call; results are
@@ -61,7 +75,7 @@ func New(dir string, client *http.Client, apiBase string) *Finder {
 	if client == nil {
 		client = &http.Client{} // get() applies the per-request timeout
 	}
-	f := &Finder{dir: dir, client: client, cache: map[string]entry{}, running: map[string]bool{}, base: apiBase, fixed: apiBase != ""}
+	f := &Finder{dir: dir, client: client, cache: map[string]entry{}, running: map[string]bool{}, lists: map[string]countryList{}, base: apiBase, fixed: apiBase != ""}
 	if b, err := os.ReadFile(filepath.Join(dir, cacheFile)); err == nil {
 		_ = json.Unmarshal(b, &f.cache)
 	}
@@ -84,7 +98,8 @@ func (f *Finder) Logo(key, name, providerURL string, onFound func(path string)) 
 	if e.Path != "" {
 		return e.Path
 	}
-	if time.Now().Unix() < e.MissUntil || f.running[key] {
+	clean, _ := CleanName(name)
+	if (time.Now().Unix() < e.MissUntil && e.MissName == clean) || f.running[key] {
 		return ""
 	}
 	f.running[key] = true
@@ -114,7 +129,8 @@ func (f *Finder) lookup(key, name, providerURL string, onFound func(string)) {
 	if path != "" {
 		f.record(key, entry{Path: path})
 	} else {
-		f.record(key, entry{MissUntil: time.Now().Add(missTTL).Unix()})
+		clean, _ := CleanName(name)
+		f.record(key, entry{MissUntil: time.Now().Add(missTTL).Unix(), MissName: clean})
 	}
 	if path != "" && onFound != nil {
 		onFound(path)
@@ -203,12 +219,11 @@ func resolveMirror() string {
 
 // search queries Radio Browser once and keeps the results that have a
 // favicon. ok is false when the request failed.
-func (f *Finder) search(q, country string) (results []station, ok bool) {
-	v := url.Values{"name": {q}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}, "limit": {"10"}}
-	if country != "" {
-		v.Set("countrycode", country)
-	}
-	b, err := f.get(f.apiBase()+"/json/stations/search?"+v.Encode(), 4*maxBytes)
+func (f *Finder) search(v url.Values, limit int64) (results []station, ok bool) {
+	v.Set("hidebroken", "true")
+	v.Set("order", "votes")
+	v.Set("reverse", "true")
+	b, err := f.get(f.apiBase()+"/json/stations/search?"+v.Encode(), limit)
 	if err != nil {
 		if !f.fixed { // mirror may be down: re-resolve next time
 			f.mu.Lock()
@@ -229,32 +244,58 @@ func (f *Finder) search(q, country string) (results []station, ok bool) {
 	return results, true
 }
 
-// fromRadioBrowser tries the full cleaned name (exact or prefix match), then
-// shortens it one word at a time down to 2 words (exact match only). A country
-// hint is used for the first query only: if it finds nothing, the full name is
-// retried without it and so are all shortened levels.
+// country returns all stations of a country, fetched at most once per listTTL.
+// Radio Browser only searches for literal text, so matching a name that is
+// written differently needs the whole list.
+func (f *Finder) country(cc string) []station {
+	f.listMu.Lock() // held during the fetch, so concurrent lookups share it
+	defer f.listMu.Unlock()
+	if l, ok := f.lists[cc]; ok && time.Since(l.at) < listTTL {
+		return l.stations
+	}
+	stations, ok := f.search(url.Values{"countrycode": {cc}}, maxListBytes)
+	if ok {
+		f.lists[cc] = countryList{time.Now(), stations}
+	}
+	return stations
+}
+
+// fromRadioBrowser matches the cleaned name against the stations of its country
+// when it has one, then against a worldwide search.
 func (f *Finder) fromRadioBrowser(name string) ([]byte, bool) {
 	clean, code := CleanName(name)
-	words := strings.Fields(clean)
-	countries := []string{""}
-	if cc := countryHint(code); cc != "" {
-		countries = []string{cc, ""}
+	tried := map[string]bool{} // stations often share a favicon
+	if cc := countryHint(code); cc != "" && clean != "" {
+		stations := f.country(cc)
+		if img, ok := f.match(clean, func(string) ([]station, bool) { return stations, true }, tried); ok {
+			return img, true
+		}
 	}
+	return f.match(clean, func(q string) ([]station, bool) {
+		return f.search(url.Values{"name": {q}, "limit": {"10"}}, 4*maxBytes)
+	}, tried)
+}
+
+// match tries the full name, then shortens it one word at a time down to 2
+// words (same name only), and returns the first logo that downloads.
+func (f *Finder) match(clean string, stations func(q string) ([]station, bool), tried map[string]bool) ([]byte, bool) {
+	words := strings.Fields(clean)
 	lo := min(2, len(words))
-	for n := len(words); n >= lo && n > 0; n-- {
+	for n := len(words); n >= lo && n > 0 && len(tried) < maxTries; n-- {
 		q := strings.Join(words[:n], " ")
-		for _, cc := range countries {
-			results, ok := f.search(q, cc)
-			if !ok {
-				return nil, false
+		results, ok := stations(q)
+		if !ok {
+			return nil, false
+		}
+		for _, s := range rank(q, results, n == len(words)) {
+			if tried[s.Favicon] || len(tried) >= maxTries {
+				continue
 			}
-			if s := pick(q, results, n == len(words)); s != nil {
-				if img, ok := f.download(s.Favicon); ok {
-					return img, true
-				}
+			tried[s.Favicon] = true
+			if img, ok := f.download(s.Favicon); ok {
+				return img, true
 			}
 		}
-		countries = []string{""}
 	}
 	return nil, false
 }

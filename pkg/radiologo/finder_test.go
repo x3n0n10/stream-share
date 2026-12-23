@@ -94,7 +94,7 @@ func TestLogoRadioBrowserFallback(t *testing.T) {
 		hits.Add(1)
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/json/stations/search"):
-			if r.Header.Get("User-Agent") != "stream-share" || r.URL.Query().Get("name") != "Radio Example" || r.URL.Query().Get("countrycode") != "NL" {
+			if r.Header.Get("User-Agent") != "stream-share" || r.URL.Query().Has("name") || r.URL.Query().Get("countrycode") != "NL" {
 				t.Errorf("bad request %s ua=%q", r.URL, r.Header.Get("User-Agent"))
 			}
 			_, _ = fmt.Fprintf(w, `[{"name":"Other","favicon":"%s/o.png","votes":99},{"name":"Radio Example","favicon":"%s/fav.png","votes":10}]`, srv.URL, srv.URL)
@@ -133,6 +133,24 @@ func TestLogoMissCached(t *testing.T) {
 	n := hits.Load()
 	if p := f.Logo("k", "Radio Example", "", nil); p != "" || hits.Load() != n {
 		t.Fatal("miss not cached")
+	}
+}
+
+// A miss stored before the name was cleaned the way it is now must not hide the
+// logo until it expires.
+func TestMissForOtherNameRetried(t *testing.T) {
+	s := newStub(t, func(q url.Values) []map[string]any {
+		if q.Get("countrycode") == "NL" {
+			return named("Example Radio")
+		}
+		return nil
+	})
+	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
+	f.cache["k"] = entry{MissUntil: time.Now().Add(time.Hour).Unix()}
+	select {
+	case <-found(f, "k", "[NL] EXAMPLE RADIO NL", ""):
+	case <-time.After(3 * time.Second):
+		t.Fatal("no hit")
 	}
 }
 
@@ -273,7 +291,7 @@ func TestFullNameAcceptsPrefix(t *testing.T) {
 	}
 }
 
-func TestCountryRetryWithout(t *testing.T) {
+func TestCountryMissSearchesWorldwide(t *testing.T) {
 	s := newStub(t, func(q url.Values) []map[string]any {
 		if q.Get("countrycode") != "" {
 			return nil
@@ -299,6 +317,56 @@ func TestFakeCodeNotSent(t *testing.T) {
 	}
 }
 
+// Radio Browser searches for literal text, so these only match through the
+// country's list.
+func TestCountryMatchIsTolerant(t *testing.T) {
+	s := newStub(t, func(q url.Values) []map[string]any {
+		if q.Get("countrycode") != "NL" {
+			return nil
+		}
+		return named("Example 10 Hits", "X-Ample", "Radio 5xx", "Example 2", "Radio 10", "Sample FM")
+	})
+	for in, want := range map[string]string{
+		"[NL] XAMPLE NL":       "X-Ample",
+		"[NL] RADIO5XX NL":     "Radio 5xx",
+		"[NL] 5XX NL":          "Radio 5xx",
+		"[NL] SAMPLE RADIO NL": "Sample FM",
+		"[NL] EXAMPLE FM 2":    "Example 2",
+		"[NL] RADIO10":         "Radio 10",
+		"[NL] SAMPLE FM HD":    "Sample FM",
+		"[NL] 10 FM":           "", // "10" alone says too little
+		"[NL] EXAMPLE 3":       "",
+		"[NL] RADIO":           "Radio 5xx",
+	} {
+		before := len(s.downloads())
+		hit := s.lookup(t, in)
+		got := s.downloads()[before:]
+		if hit != (want != "") || (hit && got[0] != want) {
+			t.Errorf("%q: hit %v, downloaded %v, want %q", in, hit, got, want)
+		}
+	}
+}
+
+// A favicon that is not a usable image moves on to the next matching station.
+func TestNextStationWhenLogoFails(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.png":
+			_, _ = w.Write(pngBytes(t, 10, 10))
+		case "/bad.svg":
+			_, _ = w.Write([]byte("<svg/>"))
+		default:
+			_, _ = fmt.Fprintf(w, `[{"name":"Example","favicon":"%s/bad.svg"},{"name":"Example","favicon":"%s/ok.png"}]`, srv.URL, srv.URL)
+		}
+	}))
+	defer srv.Close()
+	f := New(t.TempDir(), srv.Client(), srv.URL)
+	if _, ok := f.fromRadioBrowser("NL| Example"); !ok {
+		t.Fatal("no hit")
+	}
+}
+
 func TestHeaderSkipped(t *testing.T) {
 	s := newStub(t, func(url.Values) []map[string]any { return nil })
 	f := New(t.TempDir(), s.srv.Client(), s.srv.URL)
@@ -311,12 +379,12 @@ func TestHeaderSkipped(t *testing.T) {
 	}
 }
 
-func TestCountryDroppedAfterFirstMiss(t *testing.T) {
+func TestCountryListFetchedOnce(t *testing.T) {
 	s := newStub(t, func(url.Values) []map[string]any { return nil })
 	if s.lookup(t, "NL Example Land Studio Town") {
 		t.Fatal("unexpected hit")
 	}
-	// full name with and without the country, then 3 and 2 words without it
+	// the country's list once, then 4, 3 and 2 words worldwide
 	reqs := s.requests()
 	want := []string{"NL", "", "", ""}
 	if len(reqs) != len(want) {
